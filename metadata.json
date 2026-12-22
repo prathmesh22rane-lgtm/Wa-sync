@@ -1,0 +1,6 @@
+{
+  "name": "WaveSend",
+  "description": "Import CSV contacts, organize groups, craft personalized message templates, and dispatch queued WhatsApp messages with configurable pacing delays.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

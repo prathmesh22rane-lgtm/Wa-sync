@@ -1,0 +1,66 @@
+<resources>
+    <string name="app_name">WaveSend</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_import_csv">Import contacts from CSV</string>
+    <string name="cd_add_contact">Add new contact</string>
+    <string name="cd_add_template">Create message template</string>
+    <string name="cd_manage_groups">Manage contact groups</string>
+    <string name="cd_edit">Edit</string>
+    <string name="cd_delete">Delete</string>
+    <string name="cd_duplicate">Duplicate</string>
+    <string name="cd_open_whatsapp">Open in WhatsApp</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_empty_contacts_art">Illustration of organized contact cards and a paper plane</string>
+    <string name="cd_queue_hero_art">Abstract emerald wave background</string>
+    <string name="cd_help_csv">CSV format guide</string>
+    <string name="cd_reset_statuses">Reset statuses to pending</string>
+    <string name="cd_close">Close</string>
+
+    <string name="nav_queue">Queue</string>
+    <string name="nav_contacts">Contacts</string>
+    <string name="nav_templates">Templates</string>
+    <string name="nav_history">History</string>
+
+    <string name="action_import_csv">Import CSV</string>
+    <string name="action_add_contact">Add Contact</string>
+    <string name="action_new_template">New Template</string>
+    <string name="action_manage_groups">Groups</string>
+    <string name="action_start_queue">Start Queue</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_open_whatsapp">Open Chat</string>
+    <string name="action_mark_sent">Mark Sent</string>
+    <string name="action_skip">Skip</string>
+    <string name="action_mark_failed">Failed</string>
+    <string name="action_use_in_queue">Use in Queue</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_reset_all">Reset Queue</string>
+    <string name="action_clear_history">Clear Log</string>
+
+    <string name="label_all_contacts">All Contacts</string>
+    <string name="label_ungrouped">Ungrouped</string>
+    <string name="label_total">Total</string>
+    <string name="label_pending">Pending</string>
+    <string name="label_opened">Opened</string>
+    <string name="label_sent">Sent</string>
+    <string name="label_skipped">Skipped</string>
+    <string name="label_failed">Failed</string>
+    <string name="label_delay_range">Random Pacing Delay</string>
+    <string name="label_auto_advance">Auto-open next after delay</string>
+    <string name="label_country_code">Default country code</string>
+    <string name="label_target_app">Preferred app</string>
+
+    <string name="empty_contacts_title">Your contact list is ready</string>
+    <string name="empty_contacts_body">Import a CSV file with Name and Phone columns or add contacts manually to build your dispatch queue.</string>
+    <string name="empty_templates_title">Craft reusable messages</string>
+    <string name="empty_templates_body">Write once and personalize every chat automatically using {name}, {first_name}, {phone}, or {group}.</string>
+    <string name="empty_history_title">No dispatch runs yet</string>
+    <string name="empty_history_body">Completed or stopped queue sessions will appear here with delivery counts and timestamps.</string>
+    <string name="empty_queue_title">Queue is clear</string>
+    <string name="empty_queue_body">Import contacts or select a group with pending recipients to start dispatching messages.</string>
+    <string name="msg_whatsapp_note">WaveSend prepares each chat with your message pre-filled. Tap Send inside WhatsApp to confirm delivery.</string>
+    <string name="error_no_app_found">No compatible app found to open this WhatsApp link.</string>
+</resources>
