@@ -8,6 +8,7 @@ import android.os.Build
 import com.example.data.ContactEntity
 import com.example.data.TargetApp
 import java.net.URLEncoder
+import kotlin.random.Random
 
 sealed class LaunchOutcome {
     data class Opened(val appLabel: String) : LaunchOutcome()
@@ -16,20 +17,49 @@ sealed class LaunchOutcome {
 
 object WhatsAppLauncher {
     val templateTokens = listOf("{name}", "{first_name}", "{phone}", "{group}")
+    private val spintaxRegex = Regex("\\{([^{}]+\\|[^{}]+)\\}")
+    private val customTokenRegex = Regex("\\{([a-zA-Z0-9_]+)\\}")
+
+    /**
+     * Resolves spintax blocks like `{Namaskar|Hello|Hi}` into one random choice so every
+     * recipient receives a slightly varied message (reduces repetitive spam fingerprints).
+     */
+    fun resolveSpintax(text: String, random: Random = Random.Default): String {
+        var result = text
+        repeat(3) {
+            if (!spintaxRegex.containsMatchIn(result)) return@repeat
+            result = spintaxRegex.replace(result) { match ->
+                val options = match.groupValues[1].split('|').filter { it.isNotEmpty() }
+                if (options.isEmpty()) match.value else options[random.nextInt(options.size)]
+            }
+        }
+        return result
+    }
 
     fun renderTemplate(
         template: String,
         contact: ContactEntity,
-        groupName: String?
+        groupName: String?,
+        random: Random = Random.Default
     ): String {
         val safeName = contact.name.trim().ifBlank { "there" }
         val firstName = safeName.substringBefore(" ").ifBlank { safeName }
         val safeGroup = groupName?.takeIf { it.isNotBlank() } ?: "our list"
-        return template
+        val extras = ExtraFieldsCodec.decode(contact.extraFields)
+
+        var rendered = resolveSpintax(template, random)
             .replace(Regex("\\{first_name\\}", RegexOption.IGNORE_CASE), firstName)
             .replace(Regex("\\{name\\}", RegexOption.IGNORE_CASE), safeName)
             .replace(Regex("\\{phone\\}", RegexOption.IGNORE_CASE), PhoneFormatter.formatDisplay(contact.phone))
             .replace(Regex("\\{group\\}", RegexOption.IGNORE_CASE), safeGroup)
+
+        if (extras.isNotEmpty()) {
+            rendered = customTokenRegex.replace(rendered) { match ->
+                val key = match.groupValues[1].lowercase()
+                extras[key] ?: match.value
+            }
+        }
+        return rendered
     }
 
     fun isPackageInstalled(context: Context, packageName: String): Boolean {
@@ -93,6 +123,26 @@ object WhatsAppLauncher {
             } catch (_: Exception) {
                 LaunchOutcome.Failed("No compatible app found to open this WhatsApp link.")
             }
+        }
+    }
+
+    fun shareSampleCsv(context: Context) {
+        val sample = buildString {
+            appendLine("Name,Phone,City,Notes")
+            appendLine("Rahul Patil,+919876543210,Pune,Regular customer")
+            appendLine("Sneha Kulkarni,+919822334455,Mumbai,VIP inquiry")
+            appendLine("Amit Deshmukh,+919765432109,Nashik,Follow up")
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "wavesend_sample_contacts.csv")
+            putExtra(Intent.EXTRA_TEXT, sample)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Share sample Excel/CSV template").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
         }
     }
 }

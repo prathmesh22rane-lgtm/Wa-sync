@@ -18,12 +18,14 @@
 
     <string name="nav_queue">Queue</string>
     <string name="nav_contacts">Contacts</string>
+    <string name="nav_schedules">Schedules</string>
     <string name="nav_templates">Templates</string>
     <string name="nav_history">History</string>
 
-    <string name="action_import_csv">Import CSV</string>
+    <string name="action_import_csv">Import Excel / CSV</string>
     <string name="action_add_contact">Add Contact</string>
     <string name="action_new_template">New Template</string>
+    <string name="action_new_schedule">New Schedule</string>
     <string name="action_manage_groups">Groups</string>
     <string name="action_start_queue">Start Queue</string>
     <string name="action_pause">Pause</string>
@@ -49,18 +51,21 @@
     <string name="label_skipped">Skipped</string>
     <string name="label_failed">Failed</string>
     <string name="label_delay_range">Random Pacing Delay</string>
-    <string name="label_auto_advance">Auto-open next after delay</string>
+    <string name="label_auto_advance">Auto-countdown after open</string>
+    <string name="label_auto_mark_return">Auto-advance on return</string>
     <string name="label_country_code">Default country code</string>
     <string name="label_target_app">Preferred app</string>
 
     <string name="empty_contacts_title">Your contact list is ready</string>
-    <string name="empty_contacts_body">Import a CSV file with Name and Phone columns or add contacts manually to build your dispatch queue.</string>
+    <string name="empty_contacts_body">Import an Excel (.xlsx) or CSV file with Name and Phone columns directly on your phone, or add contacts manually.</string>
     <string name="empty_templates_title">Craft reusable messages</string>
-    <string name="empty_templates_body">Write once and personalize every chat automatically using {name}, {first_name}, {phone}, or {group}.</string>
+    <string name="empty_templates_body">Write once and personalize every chat with {name}, {first_name}, {phone}, {group}, custom Excel columns, and spintax like {Namaskar|Hello|Hi}.</string>
+    <string name="empty_schedules_title">Automate on your phone</string>
+    <string name="empty_schedules_body">Schedule campaigns by date and time (once, daily, or weekly). At the scheduled time, tap the alert to launch your spam-safe queue — no laptop needed.</string>
     <string name="empty_history_title">No dispatch runs yet</string>
     <string name="empty_history_body">Completed or stopped queue sessions will appear here with delivery counts and timestamps.</string>
     <string name="empty_queue_title">Queue is clear</string>
-    <string name="empty_queue_body">Import contacts or select a group with pending recipients to start dispatching messages.</string>
-    <string name="msg_whatsapp_note">WaveSend prepares each chat with your message pre-filled. Tap Send inside WhatsApp to confirm delivery.</string>
+    <string name="empty_queue_body">Import Excel/CSV contacts or select a group with pending recipients to start dispatching safely.</string>
+    <string name="msg_whatsapp_note">WaveSend keeps your WhatsApp account safe without unofficial bots. Each chat opens pre-filled with randomized delays, spintax, daily limits, and cooldown breaks.</string>
     <string name="error_no_app_found">No compatible app found to open this WhatsApp link.</string>
 </resources>

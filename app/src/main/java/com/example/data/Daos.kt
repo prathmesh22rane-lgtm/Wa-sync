@@ -46,8 +46,16 @@ interface ContactDao {
     @Query("UPDATE contacts SET status = :status, lastUpdated = :timestamp WHERE id = :contactId")
     suspend fun updateStatus(contactId: Long, status: String, timestamp: Long = System.currentTimeMillis())
 
-    @Query("UPDATE contacts SET status = :status, lastUpdated = :timestamp WHERE (:groupId IS NULL OR groupId = :groupId)")
-    suspend fun resetStatusesForScope(groupId: Long?, status: String = ContactStatus.PENDING.name, timestamp: Long = System.currentTimeMillis())
+    @Query(
+        "UPDATE contacts SET status = :status, lastUpdated = :timestamp " +
+            "WHERE (:groupId IS NULL OR groupId = :groupId) AND status != :excludedStatus"
+    )
+    suspend fun resetStatusesForScope(
+        groupId: Long?,
+        status: String = ContactStatus.PENDING.name,
+        excludedStatus: String = ContactStatus.OPTED_OUT.name,
+        timestamp: Long = System.currentTimeMillis()
+    )
 
     @Delete
     suspend fun delete(contact: ContactEntity)
@@ -84,4 +92,25 @@ interface DispatchLogDao {
 
     @Query("DELETE FROM dispatch_logs")
     suspend fun clearAll()
+}
+
+@Dao
+interface ScheduledCampaignDao {
+    @Query("SELECT * FROM scheduled_campaigns ORDER BY scheduledAtMillis ASC")
+    fun observeAll(): Flow<List<ScheduledCampaignEntity>>
+
+    @Query("SELECT * FROM scheduled_campaigns WHERE isEnabled = 1")
+    suspend fun getAllEnabled(): List<ScheduledCampaignEntity>
+
+    @Query("SELECT * FROM scheduled_campaigns WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): ScheduledCampaignEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(campaign: ScheduledCampaignEntity): Long
+
+    @Update
+    suspend fun update(campaign: ScheduledCampaignEntity)
+
+    @Delete
+    suspend fun delete(campaign: ScheduledCampaignEntity)
 }

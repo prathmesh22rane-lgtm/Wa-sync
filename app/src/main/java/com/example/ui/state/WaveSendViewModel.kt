@@ -5,15 +5,21 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppPreferences
+import com.example.data.CampaignStatus
 import com.example.data.ContactEntity
 import com.example.data.ContactGroupEntity
 import com.example.data.ContactStatus
 import com.example.data.DispatchLogEntity
 import com.example.data.MessageTemplateEntity
 import com.example.data.PreferencesStore
+import com.example.data.RepeatType
+import com.example.data.ScheduledCampaignEntity
 import com.example.data.TargetApp
 import com.example.data.WaveSendDatabase
 import com.example.data.WaveSendRepository
+import com.example.scheduler.CampaignScheduler
+import com.example.util.AntiSpamPolicy
 import com.example.util.CsvContactParser
 import com.example.util.LaunchOutcome
 import com.example.util.WhatsAppLauncher
@@ -39,7 +45,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         groupDao = db.groupDao(),
         contactDao = db.contactDao(),
         templateDao = db.templateDao(),
-        dispatchLogDao = db.dispatchLogDao()
+        dispatchLogDao = db.dispatchLogDao(),
+        scheduledCampaignDao = db.scheduledCampaignDao()
     )
     private val preferencesStore = PreferencesStore(application)
 
@@ -49,7 +56,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     private val queueSnapshot = MutableStateFlow(QueueSnapshot())
     private val activeMessageOverride = MutableStateFlow("")
 
-    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
     private var countdownJob: Job? = null
@@ -58,10 +65,10 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         repository.contacts,
         repository.groups,
         repository.templates,
-        repository.dispatchLogs,
-        preferencesStore.preferences
-    ) { contacts, groups, templates, logs, prefs ->
-        DataBundle(contacts, groups, templates, logs, prefs)
+        repository.scheduledCampaigns,
+        repository.dispatchLogs
+    ) { contacts, groups, templates, campaigns, logs ->
+        DataBundle(contacts, groups, templates, campaigns, logs)
     }
 
     private val controlFlow = combine(
@@ -74,14 +81,19 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         ControlBundle(tab, query, filter, queue, override)
     }
 
-    val uiState: StateFlow<WaveSendUiState> = combine(dataFlow, controlFlow) { data, ctrl ->
+    val uiState: StateFlow<WaveSendUiState> = combine(
+        dataFlow,
+        controlFlow,
+        preferencesStore.preferences
+    ) { data, ctrl, prefs ->
         WaveSendUiState(
             selectedTab = ctrl.tab,
             contacts = data.contacts,
             groups = data.groups,
             templates = data.templates,
+            scheduledCampaigns = data.campaigns,
             dispatchLogs = data.logs,
-            preferences = data.prefs,
+            preferences = prefs,
             searchQuery = ctrl.query,
             contactStatusFilter = ctrl.filter,
             queue = ctrl.queue,
@@ -132,7 +144,14 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         minDelaySeconds: Int = preferencesStore.preferences.value.minDelaySeconds,
         maxDelaySeconds: Int = preferencesStore.preferences.value.maxDelaySeconds,
         targetApp: TargetApp = preferencesStore.preferences.value.targetApp,
-        autoAdvanceEnabled: Boolean = preferencesStore.preferences.value.autoAdvanceEnabled
+        autoAdvanceEnabled: Boolean = preferencesStore.preferences.value.autoAdvanceEnabled,
+        autoMarkSentOnReturn: Boolean = preferencesStore.preferences.value.autoMarkSentOnReturn,
+        dailySendLimit: Int = preferencesStore.preferences.value.dailySendLimit,
+        batchSizeBeforeCooldown: Int = preferencesStore.preferences.value.batchSizeBeforeCooldown,
+        batchCooldownMinutes: Int = preferencesStore.preferences.value.batchCooldownMinutes,
+        safeHoursEnabled: Boolean = preferencesStore.preferences.value.safeHoursEnabled,
+        safeHourStart: Int = preferencesStore.preferences.value.safeHourStart,
+        safeHourEnd: Int = preferencesStore.preferences.value.safeHourEnd
     ) {
         preferencesStore.update {
             it.copy(
@@ -140,7 +159,14 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 minDelaySeconds = minDelaySeconds,
                 maxDelaySeconds = maxDelaySeconds,
                 targetApp = targetApp,
-                autoAdvanceEnabled = autoAdvanceEnabled
+                autoAdvanceEnabled = autoAdvanceEnabled,
+                autoMarkSentOnReturn = autoMarkSentOnReturn,
+                dailySendLimit = dailySendLimit,
+                batchSizeBeforeCooldown = batchSizeBeforeCooldown,
+                batchCooldownMinutes = batchCooldownMinutes,
+                safeHoursEnabled = safeHoursEnabled,
+                safeHourStart = safeHourStart,
+                safeHourEnd = safeHourEnd
             )
         }
     }
@@ -152,7 +178,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         name: String,
         phone: String,
         groupId: Long?,
-        notes: String
+        notes: String,
+        optedOut: Boolean = false
     ) {
         viewModelScope.launch {
             val cleanPhone = phone.trim()
@@ -160,17 +187,42 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 emitMessage("Please enter a phone number.")
                 return@launch
             }
+            val existing = uiState.value.contacts.firstOrNull { it.id == existingId }
+            val nextStatus = when {
+                optedOut -> ContactStatus.OPTED_OUT.name
+                existing?.contactStatus == ContactStatus.OPTED_OUT -> ContactStatus.PENDING.name
+                existing != null -> existing.status
+                else -> ContactStatus.PENDING.name
+            }
             val entity = ContactEntity(
                 id = existingId,
                 name = name.trim().ifBlank { cleanPhone },
                 phone = cleanPhone,
                 groupId = groupId,
                 notes = notes.trim(),
-                status = if (existingId == 0L) ContactStatus.PENDING.name
-                else uiState.value.contacts.firstOrNull { it.id == existingId }?.status ?: ContactStatus.PENDING.name
+                extraFields = existing?.extraFields.orEmpty(),
+                status = nextStatus
             )
             repository.upsertContact(entity)
             emitMessage(if (existingId == 0L) "Contact added." else "Contact updated.")
+        }
+    }
+
+    fun toggleContactOptOut(contact: ContactEntity) {
+        viewModelScope.launch {
+            val next = if (contact.contactStatus == ContactStatus.OPTED_OUT) {
+                ContactStatus.PENDING
+            } else {
+                ContactStatus.OPTED_OUT
+            }
+            repository.updateContactStatus(contact.id, next)
+            if (next == ContactStatus.OPTED_OUT && queueSnapshot.value.activeContactId == contact.id) {
+                advanceToNextInQueue(fromSkip = false)
+            }
+            emitMessage(
+                if (next == ContactStatus.OPTED_OUT) "${contact.name} added to DND / Opt-out list."
+                else "${contact.name} restored to Pending."
+            )
         }
     }
 
@@ -195,7 +247,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             stopCountdown()
             repository.resetStatusesForScope(uiState.value.preferences.selectedGroupId)
             queueSnapshot.value = QueueSnapshot()
-            emitMessage("Statuses reset to Pending.")
+            emitMessage("Statuses reset to Pending (Opted Out contacts stay protected).")
         }
     }
 
@@ -242,12 +294,12 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 CsvContactParser.parseFromUri(context, uri)
             }
             result.onSuccess { parsed ->
-                if (parsed.contacts.isEmpty()) {
+                if (parsed.rows.isEmpty()) {
                     emitMessage("No valid phone numbers found in ${parsed.fileName}.")
                     return@onSuccess
                 }
-                val (added, duplicates) = repository.importContacts(
-                    parsed = parsed.contacts,
+                val (added, duplicates) = repository.importContactRows(
+                    rows = parsed.rows,
                     targetGroupId = targetGroupId,
                     defaultCountryCode = preferencesStore.preferences.value.defaultCountryCode
                 )
@@ -255,10 +307,13 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                     if (duplicates > 0) add("$duplicates duplicates")
                     if (parsed.skippedInvalid > 0) add("${parsed.skippedInvalid} invalid")
                 }.joinToString(", ")
+                val colNote = if (parsed.detectedColumns.isNotEmpty()) {
+                    " • Tokens: ${parsed.detectedColumns.joinToString { "{${it.lowercase().replace(Regex("\\s+"), "_")}}" }}"
+                } else ""
                 val suffix = if (extras.isNotEmpty()) " (skipped $extras)" else ""
-                emitMessage("Imported $added contacts from ${parsed.fileName}$suffix.")
+                emitMessage("Imported $added contacts from ${parsed.fileName}$suffix$colNote")
             }.onFailure { err ->
-                emitMessage(err.message ?: "Failed to read CSV file.")
+                emitMessage(err.message ?: "Failed to read Excel/CSV file.")
             }
         }
     }
@@ -314,9 +369,10 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     fun addStarterTemplates() {
         viewModelScope.launch {
             val starters = listOf(
-                "Friendly Check-in" to "Hi {first_name}, hope you're having a great week! Just checking in with a quick update for {group}. Let me know if you have any questions.",
-                "Appointment Reminder" to "Hello {name}, this is a quick reminder about your upcoming appointment. Please reply here if you need to reschedule.",
-                "Event Invitation" to "Hi {first_name}! You're invited to our upcoming session. Reply YES if you'd like the calendar link and details."
+                "Marathi Check-in" to "{नमस्कार|हॅलो|सस्नेह नमस्कार} {first_name}, कसे आहात? तुमच्या {group} संदर्भात एक छोटासा अपडेट पाठवत आहोत. काही माहिती हवी असल्यास नक्की रिप्लाय करा.",
+                "Marathi Appointment Reminder" to "{नमस्कार|सस्नेह नमस्कार} {first_name}, तुमच्या येणाऱ्या भेटीची ही आठवण आहे. वेळ बदलायची असल्यास कृपया इथे मेसेज करा. धन्यवाद!",
+                "Marathi Offer Update" to "{नमस्कार|हॅलो} {first_name}, {group} साठी आमची नवीन माहिती उपलब्ध आहे. तपशील हवा असल्यास YES रिप्लाय करा. बंद करायचे असल्यास STOP लिहा.",
+                "Friendly Check-in (EN)" to "{Hi|Hello|Hey} {first_name}, hope you're having a great week! Quick update for {group}. Reply anytime if you have questions."
             )
             var firstId = 0L
             starters.forEachIndexed { idx, (title, body) ->
@@ -328,7 +384,103 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             if (preferencesStore.preferences.value.selectedTemplateId == null && firstId > 0L) {
                 preferencesStore.update { it.copy(selectedTemplateId = firstId) }
             }
-            emitMessage("Added 3 starter templates.")
+            emitMessage("Added 4 spam-safe Marathi & English starter templates.")
+        }
+    }
+
+    // ---- Scheduled Campaigns CRUD ----
+
+    fun saveCampaign(
+        context: Context,
+        existingId: Long = 0L,
+        title: String,
+        groupId: Long?,
+        templateId: Long?,
+        customMessage: String,
+        scheduledAtMillis: Long,
+        repeatType: RepeatType
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            emitMessage("Enter a campaign name.")
+            return
+        }
+        if (templateId == null && customMessage.isBlank()) {
+            emitMessage("Select a template or enter a message.")
+            return
+        }
+        viewModelScope.launch {
+            val effectiveTrigger = if (repeatType == RepeatType.ONCE) {
+                scheduledAtMillis
+            } else {
+                CampaignScheduler.computeNextTriggerMillis(scheduledAtMillis, repeatType)
+            }
+            val campaign = ScheduledCampaignEntity(
+                id = existingId,
+                title = cleanTitle,
+                groupId = groupId,
+                templateId = templateId,
+                customMessage = customMessage.trim(),
+                scheduledAtMillis = effectiveTrigger,
+                repeatType = repeatType.name,
+                isEnabled = true,
+                status = CampaignStatus.SCHEDULED.name
+            )
+            val savedId = repository.upsertCampaign(campaign)
+            CampaignScheduler.scheduleCampaign(context, campaign.copy(id = savedId))
+            emitMessage("Scheduled \"$cleanTitle\" (${repeatType.label}).")
+        }
+    }
+
+    fun toggleCampaignEnabled(context: Context, campaign: ScheduledCampaignEntity) {
+        viewModelScope.launch {
+            val nextEnabled = !campaign.isEnabled
+            val nextTrigger = if (nextEnabled && campaign.campaignRepeat != RepeatType.ONCE) {
+                CampaignScheduler.computeNextTriggerMillis(campaign.scheduledAtMillis, campaign.campaignRepeat)
+            } else campaign.scheduledAtMillis
+            val updated = campaign.copy(
+                isEnabled = nextEnabled,
+                scheduledAtMillis = nextTrigger,
+                status = if (nextEnabled) CampaignStatus.SCHEDULED.name else CampaignStatus.PAUSED.name
+            )
+            repository.upsertCampaign(updated)
+            if (nextEnabled) {
+                CampaignScheduler.scheduleCampaign(context, updated)
+                emitMessage("Schedule enabled for \"${campaign.title}\".")
+            } else {
+                CampaignScheduler.cancelCampaign(context, updated.id)
+                emitMessage("Schedule paused.")
+            }
+        }
+    }
+
+    fun deleteCampaign(context: Context, campaign: ScheduledCampaignEntity) {
+        viewModelScope.launch {
+            CampaignScheduler.cancelCampaign(context, campaign.id)
+            repository.deleteCampaign(campaign)
+            emitMessage("Schedule \"${campaign.title}\" deleted.")
+        }
+    }
+
+    fun launchScheduledCampaign(campaignId: Long) {
+        viewModelScope.launch {
+            val campaign = repository.getCampaignById(campaignId) ?: run {
+                emitMessage("Scheduled campaign not found.")
+                return@launch
+            }
+            preferencesStore.update {
+                it.copy(
+                    selectedGroupId = campaign.groupId,
+                    selectedTemplateId = campaign.templateId ?: it.selectedTemplateId
+                )
+            }
+            activeMessageOverride.value = campaign.customMessage
+            selectedTab.value = AppTab.QUEUE
+
+            // Small yield so scopedContacts reflects the selected group filter
+            delay(100L)
+            startQueue(activeCampaignId = campaign.id)
+            emitMessage("Loaded scheduled campaign \"${campaign.title}\" — ready to send!")
         }
     }
 
@@ -343,17 +495,28 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     // ---- Queue Execution Engine ----
 
-    fun startQueue() {
+    fun startQueue(activeCampaignId: Long? = null) {
         val state = uiState.value
         val messageBody = state.effectiveMessageBody.trim()
         if (messageBody.isEmpty()) {
             emitMessage("Choose a template or write a quick message first.")
             return
         }
+        val safety = state.safetyStatus
+        if (safety.isDailyLimitReached) {
+            emitMessage("Daily safe limit (${safety.dailyLimit}) reached! Raise limit in Settings or continue tomorrow.")
+            return
+        }
         val pending = state.scopedContacts.filter { it.contactStatus == ContactStatus.PENDING }
         if (pending.isEmpty()) {
-            emitMessage("No pending contacts in this group. Reset queue or import more.")
+            emitMessage("No pending contacts in this group. Reset queue or import Excel/CSV.")
             return
+        }
+
+        if (!safety.isWithinSafeHours) {
+            emitMessage(
+                "Heads up: outside safe hours (${AntiSpamPolicy.formatHour(safety.safeHourStart)}–${AntiSpamPolicy.formatHour(safety.safeHourEnd)})."
+            )
         }
 
         stopCountdown()
@@ -362,14 +525,21 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             activeContactId = pending.first().id,
             queueOrderIds = pending.map { it.id },
             processedCount = 0,
+            sessionDispatchedSinceBreak = 0,
+            awaitingReturnFromWhatsApp = false,
             sessionStartedAt = System.currentTimeMillis(),
             sessionGroupName = state.selectedGroup?.name ?: "All Contacts",
             sessionTemplateTitle = if (state.activeMessageOverride.isNotBlank()) "Quick Message"
-            else state.selectedTemplate?.title ?: "Custom Message"
+            else state.selectedTemplate?.title ?: "Custom Message",
+            activeCampaignId = activeCampaignId
         )
     }
 
     fun launchSingleContact(context: Context, contact: ContactEntity) {
+        if (contact.contactStatus == ContactStatus.OPTED_OUT) {
+            emitMessage("${contact.name} is on your Opt-out / DND list.")
+            return
+        }
         val state = uiState.value
         val template = state.effectiveMessageBody.trim()
         val rendered = if (template.isNotEmpty()) {
@@ -381,6 +551,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 viewModelScope.launch {
                     if (contact.contactStatus == ContactStatus.PENDING) {
                         repository.updateContactStatus(contact.id, ContactStatus.OPENED)
+                        preferencesStore.incrementTodaySent(1)
                     }
                 }
                 emitMessage("Opening chat in ${outcome.appLabel}.")
@@ -397,9 +568,18 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     fun openActiveContact(context: Context) {
         val state = uiState.value
         val contact = state.activeContact ?: return
+        if (contact.contactStatus == ContactStatus.OPTED_OUT) {
+            advanceToNextInQueue(fromSkip = false)
+            return
+        }
         val messageBody = state.effectiveMessageBody.trim()
         if (messageBody.isEmpty()) {
             emitMessage("Enter a message before opening chat.")
+            return
+        }
+        if (state.safetyStatus.isDailyLimitReached) {
+            emitMessage("Daily safe limit (${state.preferences.dailySendLimit}) reached. Pausing to protect your account.")
+            pauseQueue()
             return
         }
 
@@ -415,6 +595,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 viewModelScope.launch {
                     repository.updateContactStatus(contact.id, ContactStatus.OPENED)
                 }
+                preferencesStore.incrementTodaySent(1)
+                val awaitReturn = state.preferences.autoMarkSentOnReturn
                 queueSnapshot.update { snap ->
                     val ensureIds = if (snap.queueOrderIds.isEmpty()) {
                         state.scopedContacts.filter { it.contactStatus == ContactStatus.PENDING }.map { it.id }
@@ -428,15 +610,18 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                             if (state.activeMessageOverride.isNotBlank()) "Quick Message"
                             else state.selectedTemplate?.title ?: "Custom Message"
                         },
-                        sessionOpenedCount = snap.sessionOpenedCount + 1
+                        sessionOpenedCount = snap.sessionOpenedCount + 1,
+                        sessionDispatchedSinceBreak = snap.sessionDispatchedSinceBreak + 1,
+                        awaitingReturnFromWhatsApp = awaitReturn
                     )
                 }
-                emitMessage("Opened ${contact.name} in ${outcome.appLabel}. Tap Send in WhatsApp.")
+                emitMessage(
+                    if (awaitReturn) "Tap Send in ${outcome.appLabel}, then press Back to auto-queue next!"
+                    else "Opened ${contact.name} in ${outcome.appLabel}. Tap Send in WhatsApp."
+                )
 
-                if (state.preferences.autoAdvanceEnabled) {
-                    startNextCountdown()
-                } else {
-                    queueSnapshot.update { it.copy(phase = QueuePhase.READY_TO_SEND) }
+                if (!awaitReturn && state.preferences.autoAdvanceEnabled) {
+                    startNextCountdownOrCooldown()
                 }
             }
             is LaunchOutcome.Failed -> {
@@ -450,34 +635,109 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun markActiveAndAdvance(status: ContactStatus) {
+    /**
+     * Called when the user returns to WaveSend from WhatsApp after opening a chat.
+     * Smoothly marks the active recipient as Sent and starts the randomized pacing delay
+     * or batch cooldown break so phone-only operation feels effortless.
+     */
+    fun onAppResumed() {
         val snap = queueSnapshot.value
+        if (!snap.awaitingReturnFromWhatsApp) return
+        val prefs = preferencesStore.preferences.value
+        if (!prefs.autoMarkSentOnReturn) {
+            queueSnapshot.update { it.copy(awaitingReturnFromWhatsApp = false) }
+            return
+        }
+        val activeId = snap.activeContactId ?: return
+        viewModelScope.launch {
+            repository.updateContactStatus(activeId, ContactStatus.SENT)
+        }
+        queueSnapshot.update {
+            it.copy(
+                awaitingReturnFromWhatsApp = false,
+                sessionSentCount = it.sessionSentCount + 1,
+                processedCount = it.processedCount + 1
+            )
+        }
+        if (prefs.autoAdvanceEnabled) {
+            startNextCountdownOrCooldown()
+        } else {
+            advanceToNextInQueue(fromSkip = false)
+        }
+    }
+
+    fun markActiveAndAdvance(status: ContactStatus) {
         val active = uiState.value.activeContact ?: return
         stopCountdown()
         viewModelScope.launch {
             repository.updateContactStatus(active.id, status)
         }
+        if (status == ContactStatus.SENT && !queueSnapshot.value.awaitingReturnFromWhatsApp) {
+            // Only bump daily counter if not already counted during openActiveContact
+        }
         queueSnapshot.update {
             when (status) {
-                ContactStatus.SENT -> it.copy(sessionSentCount = it.sessionSentCount + 1, processedCount = it.processedCount + 1)
-                ContactStatus.SKIPPED -> it.copy(sessionSkippedCount = it.sessionSkippedCount + 1, processedCount = it.processedCount + 1)
-                ContactStatus.FAILED -> it.copy(sessionFailedCount = it.sessionFailedCount + 1, processedCount = it.processedCount + 1)
-                else -> it.copy(processedCount = it.processedCount + 1)
+                ContactStatus.SENT -> it.copy(
+                    sessionSentCount = it.sessionSentCount + 1,
+                    processedCount = it.processedCount + 1,
+                    awaitingReturnFromWhatsApp = false
+                )
+                ContactStatus.SKIPPED -> it.copy(
+                    sessionSkippedCount = it.sessionSkippedCount + 1,
+                    processedCount = it.processedCount + 1,
+                    awaitingReturnFromWhatsApp = false
+                )
+                ContactStatus.FAILED -> it.copy(
+                    sessionFailedCount = it.sessionFailedCount + 1,
+                    processedCount = it.processedCount + 1,
+                    awaitingReturnFromWhatsApp = false
+                )
+                ContactStatus.OPTED_OUT -> it.copy(
+                    sessionSkippedCount = it.sessionSkippedCount + 1,
+                    processedCount = it.processedCount + 1,
+                    awaitingReturnFromWhatsApp = false
+                )
+                else -> it.copy(
+                    processedCount = it.processedCount + 1,
+                    awaitingReturnFromWhatsApp = false
+                )
             }
         }
         advanceToNextInQueue(fromSkip = status == ContactStatus.SKIPPED)
     }
 
+    fun skipCooldownAndContinue() {
+        stopCountdown()
+        val nextId = findNextPendingId(afterId = queueSnapshot.value.activeContactId)
+        if (nextId == null) {
+            completeQueueSession()
+            return
+        }
+        queueSnapshot.update {
+            it.copy(
+                phase = QueuePhase.READY_TO_SEND,
+                activeContactId = nextId,
+                remainingSeconds = 0,
+                totalDelaySeconds = 0,
+                sessionDispatchedSinceBreak = 0
+            )
+        }
+    }
+
     fun pauseQueue() {
         stopCountdown()
-        queueSnapshot.update { it.copy(phase = QueuePhase.PAUSED) }
+        queueSnapshot.update { it.copy(phase = QueuePhase.PAUSED, awaitingReturnFromWhatsApp = false) }
     }
 
     fun resumeQueue() {
         val snap = queueSnapshot.value
         if (snap.phase != QueuePhase.PAUSED) return
         if (snap.remainingSeconds > 0) {
-            runCountdownLoop(snap.remainingSeconds, snap.totalDelaySeconds)
+            runCountdownLoop(
+                startSeconds = snap.remainingSeconds,
+                totalSeconds = snap.totalDelaySeconds,
+                phase = QueuePhase.COUNTDOWN
+            )
         } else {
             queueSnapshot.update { it.copy(phase = QueuePhase.READY_TO_SEND) }
         }
@@ -494,45 +754,60 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun jumpToContact(contact: ContactEntity) {
+        if (contact.contactStatus == ContactStatus.OPTED_OUT) {
+            emitMessage("${contact.name} is opted out (DND).")
+            return
+        }
         stopCountdown()
         queueSnapshot.update { snap ->
             snap.copy(
                 phase = QueuePhase.READY_TO_SEND,
                 activeContactId = contact.id,
                 remainingSeconds = 0,
-                totalDelaySeconds = 0
+                totalDelaySeconds = 0,
+                awaitingReturnFromWhatsApp = false
             )
         }
     }
 
-    private fun startNextCountdown() {
+    private fun startNextCountdownOrCooldown() {
         val prefs = preferencesStore.preferences.value
-        val delaySec = if (prefs.maxDelaySeconds > prefs.minDelaySeconds) {
-            Random.nextInt(prefs.minDelaySeconds, prefs.maxDelaySeconds + 1)
-        } else {
-            prefs.minDelaySeconds
+        val snap = queueSnapshot.value
+        if (prefs.todaySentCount >= prefs.dailySendLimit) {
+            pauseQueue()
+            emitMessage("Daily safe limit (${prefs.dailySendLimit}) reached! Queue paused for account safety.")
+            return
         }
 
-        val currentId = queueSnapshot.value.activeContactId
-        val nextId = findNextPendingId(afterId = currentId)
+        val nextId = findNextPendingId(afterId = snap.activeContactId)
         if (nextId == null) {
             completeQueueSession()
             return
         }
 
-        queueSnapshot.update {
-            it.copy(processedCount = it.processedCount + 1)
+        if (AntiSpamPolicy.shouldTriggerCooldown(snap.sessionDispatchedSinceBreak, prefs.batchSizeBeforeCooldown)) {
+            val breakSec = (prefs.batchCooldownMinutes * 60).coerceAtLeast(30)
+            queueSnapshot.update { it.copy(sessionDispatchedSinceBreak = 0) }
+            emitMessage("Anti-spam break: resting ${prefs.batchCooldownMinutes}m after ${prefs.batchSizeBeforeCooldown} messages.")
+            runCountdownLoop(breakSec, breakSec, QueuePhase.COOLDOWN)
+            return
         }
-        runCountdownLoop(delaySec, delaySec)
+
+        val delaySec = if (prefs.maxDelaySeconds > prefs.minDelaySeconds) {
+            Random.nextInt(prefs.minDelaySeconds, prefs.maxDelaySeconds + 1)
+        } else {
+            prefs.minDelaySeconds
+        }
+        runCountdownLoop(delaySec, delaySec, QueuePhase.COUNTDOWN)
     }
 
-    private fun runCountdownLoop(startSeconds: Int, totalSeconds: Int) {
+    private fun runCountdownLoop(startSeconds: Int, totalSeconds: Int, phase: QueuePhase) {
         stopCountdown()
         countdownJob = viewModelScope.launch {
             for (sec in startSeconds downTo 1) {
                 queueSnapshot.update {
                     it.copy(
-                        phase = QueuePhase.COUNTDOWN,
+                        phase = phase,
                         remainingSeconds = sec,
                         totalDelaySeconds = totalSeconds.coerceAtLeast(1)
                     )
@@ -600,10 +875,22 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         if (snap.sessionStartedAt > 0L) {
             persistSessionLog(snap)
         }
+        val campaignId = snap.activeCampaignId
+        if (campaignId != null) {
+            viewModelScope.launch {
+                val campaign = repository.getCampaignById(campaignId)
+                if (campaign != null && campaign.campaignRepeat == RepeatType.ONCE) {
+                    repository.upsertCampaign(campaign.copy(status = CampaignStatus.COMPLETED.name))
+                } else if (campaign != null) {
+                    repository.upsertCampaign(campaign.copy(status = CampaignStatus.SCHEDULED.name))
+                }
+            }
+        }
         queueSnapshot.value = snap.copy(
             phase = QueuePhase.COMPLETED,
             remainingSeconds = 0,
-            totalDelaySeconds = 0
+            totalDelaySeconds = 0,
+            awaitingReturnFromWhatsApp = false
         )
         emitMessage("Queue complete! Summary saved to History.")
     }
@@ -647,8 +934,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         val contacts: List<ContactEntity>,
         val groups: List<ContactGroupEntity>,
         val templates: List<MessageTemplateEntity>,
-        val logs: List<DispatchLogEntity>,
-        val prefs: com.example.data.AppPreferences
+        val campaigns: List<ScheduledCampaignEntity>,
+        val logs: List<DispatchLogEntity>
     )
 
     private data class ControlBundle(

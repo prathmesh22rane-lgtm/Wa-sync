@@ -1,0 +1,67 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Generate debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run JVM unit tests
+        run: ./gradlew testDebugUnitTest --tests "com.example.WaveSendFeatureTest" --tests "com.example.ExampleUnitTest" --no-configuration-cache
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-configuration-cache
+
+      - name: Prepare APK asset
+        run: cp app/build/outputs/apk/debug/app-debug.apk WaveSend-debug.apk
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveSend-debug-apk
+          path: WaveSend-debug.apk
+          retention-days: 30
+
+      - name: Publish direct download APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" WaveSend-debug.apk --clobber
+          else
+            gh release create "$TAG" WaveSend-debug.apk \
+              --title "WaveSend Latest APK (Android)" \
+              --notes "Auto-built installable Android APK for WaveSend (Excel .xlsx import, Phone Scheduled Campaigns, Anti-Spam Safety Shield, Spintax & Marathi templates). Download WaveSend-debug.apk directly on your phone to install."
+          fi

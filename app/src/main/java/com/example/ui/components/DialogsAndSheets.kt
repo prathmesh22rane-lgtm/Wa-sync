@@ -36,7 +36,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import androidx.compose.material3.RangeSlider
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -49,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -59,10 +63,17 @@ import com.example.data.AppPreferences
 import com.example.data.ContactEntity
 import com.example.data.ContactGroupEntity
 import com.example.data.MessageTemplateEntity
+import com.example.data.RepeatType
+import com.example.data.ScheduledCampaignEntity
 import com.example.data.TargetApp
 import com.example.ui.theme.MonoFontFamily
+import com.example.util.AntiSpamPolicy
 import com.example.util.PhoneFormatter
 import com.example.util.WhatsAppLauncher
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -462,7 +473,7 @@ fun TemplateEditorSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    WhatsAppLauncher.templateTokens.forEach { token ->
+                    (WhatsAppLauncher.templateTokens + "{Namaskar|Hello|Hi}").forEach { token ->
                         AssistChip(
                             onClick = {
                                 val spacer = if (content.isEmpty() || content.endsWith(" ") || content.endsWith("\n")) "" else " "
@@ -548,7 +559,14 @@ fun SettingsSheet(
         minDelay: Int,
         maxDelay: Int,
         targetApp: TargetApp,
-        autoAdvance: Boolean
+        autoAdvance: Boolean,
+        autoMarkSentOnReturn: Boolean,
+        dailySendLimit: Int,
+        batchSizeBeforeCooldown: Int,
+        batchCooldownMinutes: Int,
+        safeHoursEnabled: Boolean,
+        safeHourStart: Int,
+        safeHourEnd: Int
     ) -> Unit,
     onResetAllStatuses: () -> Unit,
     onDeleteAllContacts: () -> Unit,
@@ -561,6 +579,14 @@ fun SettingsSheet(
     }
     var targetApp by remember(preferences) { mutableStateOf(preferences.targetApp) }
     var autoAdvance by remember(preferences) { mutableStateOf(preferences.autoAdvanceEnabled) }
+    var autoMarkReturn by remember(preferences) { mutableStateOf(preferences.autoMarkSentOnReturn) }
+    var dailyLimit by remember(preferences) { mutableStateOf(preferences.dailySendLimit.toFloat()) }
+    var batchSize by remember(preferences) { mutableStateOf(preferences.batchSizeBeforeCooldown.toFloat()) }
+    var cooldownMins by remember(preferences) { mutableStateOf(preferences.batchCooldownMinutes.toFloat()) }
+    var safeHoursEnabled by remember(preferences) { mutableStateOf(preferences.safeHoursEnabled) }
+    var safeHourRange by remember(preferences) {
+        mutableStateOf(preferences.safeHourStart.toFloat()..preferences.safeHourEnd.toFloat())
+    }
     var confirmClearContacts by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
@@ -582,7 +608,7 @@ fun SettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Dispatch Settings",
+                    text = "Automate & Safety",
                     style = MaterialTheme.typography.headlineMedium
                 )
                 IconButton(onClick = onDismiss) {
@@ -630,13 +656,132 @@ fun SettingsSheet(
                 RangeSlider(
                     value = delayRange,
                     onValueChange = { delayRange = it },
-                    valueRange = 2f..60f,
-                    steps = 57
+                    valueRange = 5f..120f
                 )
                 Text(
-                    text = "A randomized countdown runs between recipients to pace your outreach.",
+                    text = "Randomized wait between each message to avoid bot-like patterns.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            HorizontalDivider()
+            Text(
+                text = "Anti-Spam Safety Shield",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            // Daily Limit Slider
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Daily send limit", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "${dailyLimit.toInt()} / day",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = dailyLimit,
+                    onValueChange = { dailyLimit = it },
+                    valueRange = 10f..200f
+                )
+            }
+
+            // Batch Size & Cooldown Break
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Break after every", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "${batchSize.toInt()} msgs",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = batchSize,
+                    onValueChange = { batchSize = it },
+                    valueRange = 5f..50f
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Cooldown break length", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        text = "${cooldownMins.toInt()} min",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Slider(
+                    value = cooldownMins,
+                    onValueChange = { cooldownMins = it },
+                    valueRange = 1f..20f
+                )
+            }
+
+            // Safe Hours Window
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Safe sending hours", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = "${AntiSpamPolicy.formatHour(safeHourRange.start.toInt())} – ${AntiSpamPolicy.formatHour(safeHourRange.endInclusive.toInt())}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = safeHoursEnabled,
+                        onCheckedChange = { safeHoursEnabled = it }
+                    )
+                }
+                if (safeHoursEnabled) {
+                    RangeSlider(
+                        value = safeHourRange,
+                        onValueChange = { safeHourRange = it },
+                        valueRange = 6f..23f
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.label_auto_mark_return),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = "When you return from WhatsApp after tapping Send, mark Sent and start pacing next contact automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = autoMarkReturn,
+                    onCheckedChange = { autoMarkReturn = it }
                 )
             }
 
@@ -651,7 +796,7 @@ fun SettingsSheet(
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
-                        text = "Queue next recipient with a countdown after opening WhatsApp.",
+                        text = "Run randomized countdown automatically between recipients.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -667,8 +812,8 @@ fun SettingsSheet(
                 value = countryCode,
                 onValueChange = { countryCode = it.filter { ch -> ch.isDigit() || ch == '+' }.take(5) },
                 label = { Text(stringResource(R.string.label_country_code)) },
-                placeholder = { Text("e.g. +1 or +91") },
-                supportingText = { Text("Auto-applied during CSV import when numbers omit a country code.") },
+                placeholder = { Text("e.g. +91") },
+                supportingText = { Text("Auto-applied during Excel/CSV import for 10-digit numbers.") },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFontFamily),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -727,7 +872,14 @@ fun SettingsSheet(
                         delayRange.start.toInt(),
                         delayRange.endInclusive.toInt(),
                         targetApp,
-                        autoAdvance
+                        autoAdvance,
+                        autoMarkReturn,
+                        dailyLimit.toInt(),
+                        batchSize.toInt(),
+                        cooldownMins.toInt(),
+                        safeHoursEnabled,
+                        safeHourRange.start.toInt(),
+                        safeHourRange.endInclusive.toInt()
                     )
                     onDismiss()
                 },
@@ -744,7 +896,7 @@ fun SettingsSheet(
         AlertDialog(
             onDismissRequest = { confirmClearContacts = false },
             title = { Text("Clear all contacts?") },
-            text = { Text("This removes every imported contact from this device. Your templates and dispatch history stay intact.") },
+            text = { Text("This removes every imported contact from this device. Your templates, schedules, and dispatch history stay intact.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -764,15 +916,257 @@ fun SettingsSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CsvFormatGuideDialog(onDismiss: () -> Unit) {
+fun ScheduleEditorSheet(
+    editing: ScheduledCampaignEntity?,
+    groups: List<ContactGroupEntity>,
+    templates: List<MessageTemplateEntity>,
+    defaultGroupId: Long?,
+    defaultTemplateId: Long?,
+    onSave: (
+        id: Long,
+        title: String,
+        groupId: Long?,
+        templateId: Long?,
+        customMessage: String,
+        scheduledAtMillis: Long,
+        repeatType: RepeatType
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var title by remember(editing) { mutableStateOf(editing?.title.orEmpty()) }
+    var selectedGroupId by remember(editing, defaultGroupId) { mutableStateOf(editing?.groupId ?: defaultGroupId) }
+    var selectedTemplateId by remember(editing, defaultTemplateId) { mutableStateOf(editing?.templateId ?: defaultTemplateId) }
+    var customMessage by remember(editing) { mutableStateOf(editing?.customMessage.orEmpty()) }
+    var repeatType by remember(editing) { mutableStateOf(editing?.campaignRepeat ?: RepeatType.ONCE) }
+    var scheduledMillis by remember(editing) {
+        mutableStateOf(
+            editing?.scheduledAtMillis ?: (System.currentTimeMillis() + 30 * 60 * 1000L)
+        )
+    }
+
+    val formatter = remember { SimpleDateFormat("EEE, dd MMM yyyy • hh:mm a", Locale.getDefault()) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (editing == null) "Schedule Campaign" else "Edit Schedule",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cd_close))
+                }
+            }
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Campaign name") },
+                placeholder = { Text("e.g. Morning Follow-up") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("schedule_title_input")
+            )
+
+            // Date & Time Picker Row
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = formatter.format(Date(scheduledMillis)),
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = MonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val cal = Calendar.getInstance().apply { timeInMillis = scheduledMillis }
+                                DatePickerDialog(
+                                    context,
+                                    { _, year, month, dayOfMonth ->
+                                        cal.set(Calendar.YEAR, year)
+                                        cal.set(Calendar.MONTH, month)
+                                        cal.set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                                        scheduledMillis = cal.timeInMillis
+                                    },
+                                    cal.get(Calendar.YEAR),
+                                    cal.get(Calendar.MONTH),
+                                    cal.get(Calendar.DAY_OF_MONTH)
+                                ).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Pick Date")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cal = Calendar.getInstance().apply { timeInMillis = scheduledMillis }
+                                TimePickerDialog(
+                                    context,
+                                    { _, hourOfDay, minute ->
+                                        cal.set(Calendar.HOUR_OF_DAY, hourOfDay)
+                                        cal.set(Calendar.MINUTE, minute)
+                                        cal.set(Calendar.SECOND, 0)
+                                        scheduledMillis = cal.timeInMillis
+                                    },
+                                    cal.get(Calendar.HOUR_OF_DAY),
+                                    cal.get(Calendar.MINUTE),
+                                    false
+                                ).show()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Pick Time")
+                        }
+                    }
+                }
+            }
+
+            // Repeat Chips
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Repeat", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RepeatType.entries.forEach { option ->
+                        FilterChip(
+                            selected = repeatType == option,
+                            onClick = { repeatType = option },
+                            label = { Text(option.label) }
+                        )
+                    }
+                }
+            }
+
+            // Group Chips
+            if (groups.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Audience group", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedGroupId == null,
+                            onClick = { selectedGroupId = null },
+                            label = { Text("All Contacts") }
+                        )
+                        groups.forEach { g ->
+                            FilterChip(
+                                selected = selectedGroupId == g.id,
+                                onClick = { selectedGroupId = g.id },
+                                label = { Text(g.name) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Template Chips
+            if (templates.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Message template", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        templates.forEach { tpl ->
+                            FilterChip(
+                                selected = selectedTemplateId == tpl.id,
+                                onClick = { selectedTemplateId = tpl.id },
+                                label = { Text(tpl.title) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = customMessage,
+                onValueChange = { customMessage = it },
+                label = { Text("Custom override message (optional)") },
+                placeholder = { Text("{Namaskar|Hello} {first_name}, ...") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+                Button(
+                    onClick = {
+                        onSave(
+                            editing?.id ?: 0L,
+                            title,
+                            selectedGroupId,
+                            selectedTemplateId,
+                            customMessage,
+                            scheduledMillis,
+                            repeatType
+                        )
+                        onDismiss()
+                    },
+                    enabled = title.isNotBlank() && (selectedTemplateId != null || customMessage.isNotBlank()),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("schedule_save_button")
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CsvFormatGuideDialog(
+    onShareSample: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("CSV Import Format") },
+        title = { Text("Excel (.xlsx) & CSV Guide") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Select any .csv or .txt file containing names and phone numbers. Comma, semicolon, and tab separators are supported.",
+                    text = "Import any .xlsx Excel spreadsheet, .csv, or .txt file directly from your phone. Extra columns like City or Amount become template tags like {city} and {amount}.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Surface(
@@ -781,16 +1175,21 @@ fun CsvFormatGuideDialog(onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Name,Phone\nMaya Patel,+15552345678\nSam Chen,+447700900123",
+                        text = "Name,Phone,City,Notes\nRahul Patil,+919876543210,Pune,VIP\nSneha Kulkarni,9822334455,Mumbai,Follow up",
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(12.dp)
                     )
                 }
                 Text(
-                    text = "Header rows are detected automatically, and duplicate phone numbers are safely skipped.",
+                    text = "Headers (English or Marathi like नाव, नंबर) are detected automatically, 10-digit numbers get your default country code (+91), and duplicates are skipped.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onShareSample) {
+                Text("Share Sample")
             }
         },
         confirmButton = {

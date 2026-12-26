@@ -1,0 +1,198 @@
+package com.example
+
+import com.example.data.ContactEntity
+import com.example.data.RepeatType
+import com.example.scheduler.CampaignScheduler
+import com.example.util.AntiSpamPolicy
+import com.example.util.CsvContactParser
+import com.example.util.ExtraFieldsCodec
+import com.example.util.PhoneFormatter
+import com.example.util.WhatsAppLauncher
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.Calendar
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WaveSendFeatureTest {
+
+    @Test
+    fun `parseXlsxStream reads shared strings, scientific phone numbers, and extra columns`() {
+        val xlsxBytes = buildMinimalXlsx()
+        val result = CsvContactParser.parseXlsxStream("leads.xlsx", ByteArrayInputStream(xlsxBytes))
+
+        assertEquals("leads.xlsx", result.fileName)
+        assertEquals(2, result.rows.size)
+        assertEquals(1, result.skippedInvalid)
+
+        val first = result.rows[0]
+        assertEquals("Rahul Patil", first.name)
+        assertEquals("9876543210", first.phone)
+        assertEquals("VIP", first.notes)
+        assertEquals("Pune", first.extraFields["city"])
+
+        val second = result.rows[1]
+        assertEquals("Sneha Kulkarni", second.name)
+        assertEquals("+919822334455", second.phone)
+        assertEquals("Mumbai", second.extraFields["city"])
+        assertTrue(result.detectedColumns.contains("City"))
+    }
+
+    @Test
+    fun `parseLines handles Marathi headers and extra columns`() {
+        val lines = listOf(
+            "नाव,नंबर,City,Notes",
+            "Amit Deshmukh,9765432109,Nashik,Follow up",
+            "Bad Row,123,Nagpur,Invalid"
+        )
+        val result = CsvContactParser.parseLines("marathi.csv", lines)
+
+        assertEquals(1, result.rows.size)
+        assertEquals(1, result.skippedInvalid)
+        assertEquals("Amit Deshmukh", result.rows[0].name)
+        assertEquals("9765432109", result.rows[0].phone)
+        assertEquals("Nashik", result.rows[0].extraFields["city"])
+        assertEquals("Follow up", result.rows[0].notes)
+    }
+
+    @Test
+    fun `normalizeExcelNumber converts scientific notation safely`() {
+        assertEquals("9876543210", CsvContactParser.normalizeExcelNumber("9.87654321E9"))
+        assertEquals("9876543210", CsvContactParser.normalizeExcelNumber("9876543210.0"))
+        assertEquals("+919876543210", CsvContactParser.normalizeExcelNumber("+919876543210"))
+    }
+
+    @Test
+    fun `renderTemplate resolves spintax, built-in tokens, and Excel extra columns`() {
+        val encoded = ExtraFieldsCodec.encode(mapOf("City" to "Pune", "Order ID" to "ORD-42"))
+        val contact = ContactEntity(
+            id = 1L,
+            name = "Rahul Patil",
+            phone = "+919876543210",
+            extraFields = encoded
+        )
+        val template = "{Namaskar|Hello|Hi} {first_name}, order {order_id} for {city} ({group}) is ready!"
+        val rendered = WhatsAppLauncher.renderTemplate(
+            template = template,
+            contact = contact,
+            groupName = "VIP",
+            random = Random(7)
+        )
+
+        assertTrue(rendered.contains("Rahul"))
+        assertTrue(rendered.contains("ORD-42"))
+        assertTrue(rendered.contains("Pune"))
+        assertTrue(rendered.contains("VIP"))
+        assertFalse(rendered.contains("|"))
+    }
+
+    @Test
+    fun `normalizeWithCountryCode applies +91 to 10-digit Indian numbers`() {
+        assertEquals("+919876543210", PhoneFormatter.normalizeWithCountryCode("9876543210", "+91"))
+        assertEquals("+15551234567", PhoneFormatter.normalizeWithCountryCode("+15551234567", "+91"))
+    }
+
+    @Test
+    fun `antiSpamPolicy checks safe hours, daily limit, and batch cooldown`() {
+        assertTrue(AntiSpamPolicy.isWithinSafeHours(10, enabled = true, startHour = 9, endHour = 20))
+        assertFalse(AntiSpamPolicy.isWithinSafeHours(22, enabled = true, startHour = 9, endHour = 20))
+        assertTrue(AntiSpamPolicy.isWithinSafeHours(22, enabled = false, startHour = 9, endHour = 20))
+
+        assertFalse(AntiSpamPolicy.shouldTriggerCooldown(14, batchSize = 15))
+        assertTrue(AntiSpamPolicy.shouldTriggerCooldown(15, batchSize = 15))
+
+        val status = AntiSpamPolicy.evaluate(
+            sentToday = 50,
+            dailyLimit = 50,
+            safeHoursEnabled = true,
+            safeHourStart = 9,
+            safeHourEnd = 20,
+            batchSize = 15,
+            sessionDispatchedSinceBreak = 5
+        )
+        assertTrue(status.isDailyLimitReached)
+        assertEquals(10, status.messagesUntilCooldown)
+    }
+
+    @Test
+    fun `computeNextTriggerMillis advances past daily and weekly alarms`() {
+        val now = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 26, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val pastDaily = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 25, 9, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val nextDaily = CampaignScheduler.computeNextTriggerMillis(pastDaily, RepeatType.DAILY, now)
+        assertTrue(nextDaily > now)
+
+        val nextWeekly = CampaignScheduler.computeNextTriggerMillis(pastDaily, RepeatType.WEEKLY, now)
+        assertTrue(nextWeekly > now)
+    }
+
+    private fun buildMinimalXlsx(): ByteArray {
+        val sharedStrings = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="10" uniqueCount="10">
+              <si><t>Name</t></si>
+              <si><t>Phone</t></si>
+              <si><t>City</t></si>
+              <si><t>Notes</t></si>
+              <si><t>Rahul Patil</t></si>
+              <si><t>Pune</t></si>
+              <si><t>VIP</t></si>
+              <si><t>Sneha Kulkarni</t></si>
+              <si><t>+919822334455</t></si>
+              <si><t>Mumbai</t></si>
+            </sst>
+        """.trimIndent()
+
+        val sheet1 = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1">
+                  <c r="A1" t="s"><v>0</v></c>
+                  <c r="B1" t="s"><v>1</v></c>
+                  <c r="C1" t="s"><v>2</v></c>
+                  <c r="D1" t="s"><v>3</v></c>
+                </row>
+                <row r="2">
+                  <c r="A2" t="s"><v>4</v></c>
+                  <c r="B2"><v>9.87654321E9</v></c>
+                  <c r="C2" t="s"><v>5</v></c>
+                  <c r="D2" t="s"><v>6</v></c>
+                </row>
+                <row r="3">
+                  <c r="A3" t="s"><v>7</v></c>
+                  <c r="B3" t="s"><v>8</v></c>
+                  <c r="C3" t="s"><v>9</v></c>
+                </row>
+                <row r="4">
+                  <c r="A4" t="inlineStr"><is><t>Invalid Contact</t></is></c>
+                  <c r="B4"><v>12345</v></c>
+                </row>
+              </sheetData>
+            </worksheet>
+        """.trimIndent()
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            zip.putNextEntry(ZipEntry("xl/sharedStrings.xml"))
+            zip.write(sharedStrings.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+            zip.write(sheet1.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        return baos.toByteArray()
+    }
+}

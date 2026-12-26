@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
@@ -77,6 +78,7 @@ import com.example.ui.components.StatusBadge
 import com.example.ui.state.QueuePhase
 import com.example.ui.state.WaveSendUiState
 import com.example.ui.theme.MonoFontFamily
+import com.example.util.AntiSpamPolicy
 import com.example.util.PhoneFormatter
 import com.example.util.WhatsAppLauncher
 
@@ -98,6 +100,7 @@ fun QueueScreen(
     onResetQueue: () -> Unit,
     onImportCsv: () -> Unit,
     onGoToTemplates: () -> Unit,
+    onSkipCooldown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val total = state.totalInScope
@@ -110,6 +113,7 @@ fun QueueScreen(
     )
 
     val upcoming = state.scopedContacts.filter { it.contactStatus == ContactStatus.PENDING }
+    val safety = state.safetyStatus
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -167,6 +171,45 @@ fun QueueScreen(
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+
+            // Anti-Spam Safety Strip
+            item {
+                val warningActive = safety.isDailyLimitReached || !safety.isWithinSafeHours
+                Surface(
+                    color = if (warningActive) MaterialTheme.colorScheme.tertiaryContainer
+                    else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = if (warningActive) MaterialTheme.colorScheme.onTertiaryContainer
+                            else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = buildString {
+                                append("Safe Shield: Today ${safety.sentToday}/${safety.dailyLimit}")
+                                append(" • Break in ${safety.messagesUntilCooldown} msgs")
+                                if (safety.isDailyLimitReached) {
+                                    append(" (Daily limit reached)")
+                                } else if (!safety.isWithinSafeHours) {
+                                    append(" (Outside ${AntiSpamPolicy.formatHour(safety.safeHourStart)}–${AntiSpamPolicy.formatHour(safety.safeHourEnd)})")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (warningActive) MaterialTheme.colorScheme.onTertiaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -242,7 +285,8 @@ fun QueueScreen(
                             onOpenChat = onOpenActive,
                             onMarkSent = onMarkActiveSent,
                             onSkip = onSkipActive,
-                            onMarkFailed = onMarkActiveFailed
+                            onMarkFailed = onMarkActiveFailed,
+                            onSkipCooldown = onSkipCooldown
                         )
                     }
                 } else if (state.queue.phase == QueuePhase.COMPLETED) {
@@ -352,6 +396,7 @@ private fun QueueHeroCard(
                             QueuePhase.IDLE -> "Ready to dispatch"
                             QueuePhase.READY_TO_SEND -> "Recipient queued"
                             QueuePhase.COUNTDOWN -> "Pacing next send"
+                            QueuePhase.COOLDOWN -> "Anti-spam break"
                             QueuePhase.PAUSED -> "Queue paused"
                             QueuePhase.COMPLETED -> "Session complete"
                         }
@@ -472,7 +517,7 @@ private fun QueueHeroCard(
                                 Text(stringResource(R.string.action_stop))
                             }
                         }
-                        QueuePhase.READY_TO_SEND, QueuePhase.COUNTDOWN -> {
+                        QueuePhase.READY_TO_SEND, QueuePhase.COUNTDOWN, QueuePhase.COOLDOWN -> {
                             Button(
                                 onClick = onPauseQueue,
                                 colors = ButtonDefaults.buttonColors(
@@ -560,7 +605,7 @@ private fun MessageComposerCard(
                 value = messageText,
                 onValueChange = onMessageChange,
                 placeholder = { Text("Hi {first_name}, reaching out with a quick update...") },
-                supportingText = { Text("Supports {name}, {first_name}, {phone}, and {group}") },
+                supportingText = { Text("Supports {name}, {first_name}, {phone}, {group}, Excel columns, & {Namaskar|Hi|Hello}") },
                 minLines = 2,
                 maxLines = 5,
                 modifier = Modifier
@@ -582,7 +627,8 @@ private fun ActiveRecipientCard(
     onOpenChat: () -> Unit,
     onMarkSent: () -> Unit,
     onSkip: () -> Unit,
-    onMarkFailed: () -> Unit
+    onMarkFailed: () -> Unit,
+    onSkipCooldown: () -> Unit = {}
 ) {
     val rendered = if (messageBody.isBlank()) {
         "Add a message above to preview what will be sent."
@@ -628,15 +674,23 @@ private fun ActiveRecipientCard(
                 StatusBadge(status = contact.contactStatus)
             }
 
-            // Countdown banner when pacing
+            // Countdown / Anti-spam cooldown banner
+            val isCooldown = phase == QueuePhase.COOLDOWN && remainingSeconds > 0
+            val isCountingPhase = (phase == QueuePhase.COUNTDOWN || isCooldown) && remainingSeconds > 0
             AnimatedContent(
-                targetState = phase == QueuePhase.COUNTDOWN && remainingSeconds > 0,
+                targetState = isCountingPhase,
                 label = "countdownBanner"
             ) { isCounting ->
                 if (isCounting) {
                     val ratio = if (totalDelaySeconds > 0) remainingSeconds.toFloat() / totalDelaySeconds else 0f
+                    val timeLabel = if (remainingSeconds >= 60) {
+                        val m = remainingSeconds / 60
+                        val s = remainingSeconds % 60
+                        "${m}m ${s}s"
+                    } else "${remainingSeconds}s"
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = if (isCooldown) MaterialTheme.colorScheme.tertiaryContainer
+                        else MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -645,32 +699,43 @@ private fun ActiveRecipientCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(38.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(44.dp)) {
                                 CircularProgressIndicator(
                                     progress = { ratio },
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = if (isCooldown) MaterialTheme.colorScheme.onTertiaryContainer
+                                    else MaterialTheme.colorScheme.primary,
                                     trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
                                     strokeWidth = 3.5.dp,
                                     strokeCap = StrokeCap.Round,
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 Text(
-                                    text = "${remainingSeconds}s",
+                                    text = if (remainingSeconds >= 60) "${remainingSeconds / 60}m" else "${remainingSeconds}s",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = if (isCooldown) MaterialTheme.colorScheme.onTertiaryContainer
+                                    else MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Next recipient in ${remainingSeconds}s",
+                                    text = if (isCooldown) "Anti-spam cooldown: $timeLabel"
+                                    else "Next recipient in $timeLabel",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = if (isCooldown) MaterialTheme.colorScheme.onTertiaryContainer
+                                    else MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    text = "Tap Mark Sent to confirm this chat, or wait to advance.",
+                                    text = if (isCooldown) "Short rest keeps your WhatsApp account safe."
+                                    else "Tap Mark Sent to confirm now, or wait to auto-advance.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    color = (if (isCooldown) MaterialTheme.colorScheme.onTertiaryContainer
+                                    else MaterialTheme.colorScheme.onPrimaryContainer).copy(alpha = 0.8f)
                                 )
+                            }
+                            if (isCooldown) {
+                                TextButton(onClick = onSkipCooldown) {
+                                    Text("Continue")
+                                }
                             }
                         }
                     }

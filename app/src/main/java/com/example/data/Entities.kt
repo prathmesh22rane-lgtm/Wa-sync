@@ -10,13 +10,27 @@ enum class ContactStatus(val label: String) {
     OPENED("Opened"),
     SENT("Sent"),
     SKIPPED("Skipped"),
-    FAILED("Failed")
+    FAILED("Failed"),
+    OPTED_OUT("Opted Out")
 }
 
 enum class TargetApp(val label: String, val packageName: String?) {
     WHATSAPP("WhatsApp", "com.whatsapp"),
     WHATSAPP_BUSINESS("WhatsApp Business", "com.whatsapp.w4b"),
     BROWSER_OR_ASK("Browser / Ask", null)
+}
+
+enum class RepeatType(val label: String) {
+    ONCE("Once"),
+    DAILY("Daily"),
+    WEEKLY("Weekly")
+}
+
+enum class CampaignStatus(val label: String) {
+    SCHEDULED("Scheduled"),
+    DUE("Due Now"),
+    COMPLETED("Completed"),
+    PAUSED("Paused")
 }
 
 @Entity(tableName = "contact_groups")
@@ -45,6 +59,7 @@ data class ContactEntity(
     val groupId: Long? = null,
     val status: String = ContactStatus.PENDING.name,
     val notes: String = "",
+    val extraFields: String = "",
     val lastUpdated: Long = System.currentTimeMillis()
 ) {
     val contactStatus: ContactStatus
@@ -73,3 +88,41 @@ data class DispatchLogEntity(
     val startedAt: Long,
     val completedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "scheduled_campaigns",
+    foreignKeys = [
+        ForeignKey(
+            entity = ContactGroupEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["groupId"],
+            onDelete = ForeignKey.SET_NULL
+        ),
+        ForeignKey(
+            entity = MessageTemplateEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["templateId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index("groupId"), Index("templateId"), Index("scheduledAtMillis")]
+)
+data class ScheduledCampaignEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val groupId: Long? = null,
+    val templateId: Long? = null,
+    val customMessage: String = "",
+    val scheduledAtMillis: Long,
+    val repeatType: String = RepeatType.ONCE.name,
+    val isEnabled: Boolean = true,
+    val status: String = CampaignStatus.SCHEDULED.name,
+    val lastTriggeredAt: Long? = null,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val campaignRepeat: RepeatType
+        get() = RepeatType.entries.firstOrNull { it.name == repeatType } ?: RepeatType.ONCE
+
+    val campaignStatus: CampaignStatus
+        get() = CampaignStatus.entries.firstOrNull { it.name == status } ?: CampaignStatus.SCHEDULED
+}

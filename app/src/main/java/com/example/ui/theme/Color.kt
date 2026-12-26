@@ -43,6 +43,8 @@ val StatusSkippedBg = Color(0xFFECEFF1)
 val StatusSkippedFg = Color(0xFF455A64)
 val StatusFailedBg = Color(0xFFFFE4E6)
 val StatusFailedFg = Color(0xFF9F1239)
+val StatusOptedOutBg = Color(0xFFF3E8FF)
+val StatusOptedOutFg = Color(0xFF6B21A8)
 
 // Dark Botanical Obsidian Palette
 val DarkPrimary = Color(0xFF56D4A7)

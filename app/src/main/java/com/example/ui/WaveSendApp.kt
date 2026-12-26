@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,10 +22,12 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Badge
@@ -44,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,22 +61,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.ContactEntity
 import com.example.data.MessageTemplateEntity
+import com.example.data.ScheduledCampaignEntity
+import com.example.scheduler.NotificationHelper
 import com.example.ui.components.ContactEditorSheet
 import com.example.ui.components.CsvFormatGuideDialog
 import com.example.ui.components.GroupManagerSheet
+import com.example.ui.components.ScheduleEditorSheet
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.TemplateEditorSheet
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.QueueScreen
+import com.example.ui.screens.SchedulesScreen
 import com.example.ui.screens.TemplatesScreen
 import com.example.ui.state.AppTab
 import com.example.ui.state.WaveSendViewModel
+import com.example.util.WhatsAppLauncher
 
 private data class NavDestination(
     val tab: AppTab,
@@ -83,9 +96,12 @@ private data class NavDestination(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WaveSendApp(
-    viewModel: WaveSendViewModel = viewModel()
+    viewModel: WaveSendViewModel = viewModel(),
+    pendingCampaignId: Long? = null,
+    onConsumePendingCampaign: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -97,11 +113,38 @@ fun WaveSendApp(
     var showTemplateEditor by remember { mutableStateOf(false) }
     var editingTemplate by remember { mutableStateOf<MessageTemplateEntity?>(null) }
 
+    var showScheduleEditor by remember { mutableStateOf(false) }
+    var editingSchedule by remember { mutableStateOf<ScheduledCampaignEntity?>(null) }
+
     var showSettings by remember { mutableStateOf(false) }
     var showCsvGuide by remember { mutableStateOf(false) }
 
-    // Zero-permission SAF document picker for CSV / TXT files
-    val csvPickerLauncher = rememberLauncherForActivityResult(
+    // Automatically advance queue when returning from WhatsApp after tapping Send
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Handle notification tap for due scheduled campaign
+    LaunchedEffect(pendingCampaignId) {
+        if (pendingCampaignId != null && pendingCampaignId > 0L) {
+            viewModel.launchScheduledCampaign(pendingCampaignId)
+            onConsumePendingCampaign()
+        }
+    }
+
+    // Permission launcher for Android 13+ scheduled campaign alerts
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    // Zero-permission SAF document picker for Excel (.xlsx) / CSV / TXT files
+    val excelCsvPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
@@ -109,9 +152,17 @@ fun WaveSendApp(
         }
     }
 
-    val openCsvPicker: () -> Unit = {
-        csvPickerLauncher.launch(
-            arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")
+    val openImportPicker: () -> Unit = {
+        excelCsvPickerLauncher.launch(
+            arrayOf(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-excel",
+                "text/csv",
+                "text/comma-separated-values",
+                "text/tab-separated-values",
+                "text/plain",
+                "*/*"
+            )
         )
     }
 
@@ -141,6 +192,12 @@ fun WaveSendApp(
                 label = "Contacts",
                 selectedIcon = Icons.Filled.Contacts,
                 unselectedIcon = Icons.Outlined.Contacts
+            ),
+            NavDestination(
+                tab = AppTab.SCHEDULES,
+                label = "Schedules",
+                selectedIcon = Icons.Filled.Schedule,
+                unselectedIcon = Icons.Outlined.Schedule
             ),
             NavDestination(
                 tab = AppTab.TEMPLATES,
@@ -183,6 +240,7 @@ fun WaveSendApp(
                                 text = when (state.selectedTab) {
                                     AppTab.QUEUE -> stringResource(R.string.app_name)
                                     AppTab.CONTACTS -> "Contacts"
+                                    AppTab.SCHEDULES -> "Schedules"
                                     AppTab.TEMPLATES -> "Templates"
                                     AppTab.HISTORY -> "History"
                                 },
@@ -208,14 +266,19 @@ fun WaveSendApp(
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         destinations.forEach { dest ->
                             val selected = state.selectedTab == dest.tab
+                            val badgeCount = when (dest.tab) {
+                                AppTab.QUEUE -> state.pendingInScope
+                                AppTab.SCHEDULES -> state.dueSchedulesCount
+                                else -> 0
+                            }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(dest.tab) },
                                 icon = {
-                                    if (dest.tab == AppTab.QUEUE && state.pendingInScope > 0) {
+                                    if (badgeCount > 0) {
                                         BadgedBox(
                                             badge = {
-                                                Badge { Text(state.pendingInScope.toString()) }
+                                                Badge { Text(badgeCount.toString()) }
                                             }
                                         ) {
                                             Icon(
@@ -230,7 +293,7 @@ fun WaveSendApp(
                                         )
                                     }
                                 },
-                                label = { Text(dest.label) },
+                                label = { Text(dest.label, maxLines = 1) },
                                 modifier = Modifier.testTag("nav_${dest.tab.name.lowercase()}")
                             )
                         }
@@ -250,6 +313,24 @@ fun WaveSendApp(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.testTag("fab_add_contact")
+                        )
+                    }
+                    AppTab.SCHEDULES -> {
+                        ExtendedFloatingActionButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !NotificationHelper.hasNotificationPermission(context)
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                editingSchedule = null
+                                showScheduleEditor = true
+                            },
+                            icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                            text = { Text(stringResource(R.string.action_new_schedule)) },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.testTag("fab_add_schedule")
                         )
                     }
                     AppTab.TEMPLATES -> {
@@ -279,14 +360,19 @@ fun WaveSendApp(
                         Spacer(modifier = Modifier.weight(0.1f))
                         destinations.forEach { dest ->
                             val selected = state.selectedTab == dest.tab
+                            val badgeCount = when (dest.tab) {
+                                AppTab.QUEUE -> state.pendingInScope
+                                AppTab.SCHEDULES -> state.dueSchedulesCount
+                                else -> 0
+                            }
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(dest.tab) },
                                 icon = {
-                                    if (dest.tab == AppTab.QUEUE && state.pendingInScope > 0) {
+                                    if (badgeCount > 0) {
                                         BadgedBox(
                                             badge = {
-                                                Badge { Text(state.pendingInScope.toString()) }
+                                                Badge { Text(badgeCount.toString()) }
                                             }
                                         ) {
                                             Icon(
@@ -319,7 +405,7 @@ fun WaveSendApp(
                                 onSelectGroup = viewModel::selectGroupFilter,
                                 onSelectTemplate = viewModel::selectTemplate,
                                 onQuickMessageChange = viewModel::updateQuickMessage,
-                                onStartQueue = viewModel::startQueue,
+                                onStartQueue = { viewModel.startQueue() },
                                 onOpenActive = { viewModel.openActiveContact(context) },
                                 onMarkActiveSent = {
                                     viewModel.markActiveAndAdvance(com.example.data.ContactStatus.SENT)
@@ -335,8 +421,9 @@ fun WaveSendApp(
                                 onStopQueue = viewModel::stopQueue,
                                 onJumpToContact = viewModel::jumpToContact,
                                 onResetQueue = viewModel::resetStatusesForCurrentScope,
-                                onImportCsv = openCsvPicker,
-                                onGoToTemplates = { viewModel.selectTab(AppTab.TEMPLATES) }
+                                onImportCsv = openImportPicker,
+                                onGoToTemplates = { viewModel.selectTab(AppTab.TEMPLATES) },
+                                onSkipCooldown = viewModel::skipCooldownAndContinue
                             )
 
                             AppTab.CONTACTS -> ContactsScreen(
@@ -344,7 +431,7 @@ fun WaveSendApp(
                                 onSearchQueryChange = viewModel::updateSearchQuery,
                                 onSelectGroup = viewModel::selectGroupFilter,
                                 onSelectStatusFilter = viewModel::setStatusFilter,
-                                onImportCsv = openCsvPicker,
+                                onImportCsv = openImportPicker,
                                 onAddContact = {
                                     editingContact = null
                                     showContactEditor = true
@@ -358,7 +445,35 @@ fun WaveSendApp(
                                 onDeleteContact = viewModel::deleteContact,
                                 onLaunchContact = { contact ->
                                     viewModel.launchSingleContact(context, contact)
-                                }
+                                },
+                                onToggleOptOut = viewModel::toggleContactOptOut
+                            )
+
+                            AppTab.SCHEDULES -> SchedulesScreen(
+                                state = state,
+                                onCreateSchedule = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !NotificationHelper.hasNotificationPermission(context)
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    editingSchedule = null
+                                    showScheduleEditor = true
+                                },
+                                onEditSchedule = { campaign ->
+                                    editingSchedule = campaign
+                                    showScheduleEditor = true
+                                },
+                                onToggleSchedule = { campaign ->
+                                    viewModel.toggleCampaignEnabled(context, campaign)
+                                },
+                                onDeleteSchedule = { campaign ->
+                                    viewModel.deleteCampaign(context, campaign)
+                                },
+                                onSendNow = { campaign ->
+                                    viewModel.launchScheduledCampaign(campaign.id)
+                                },
+                                onOpenSettings = { showSettings = true }
                             )
 
                             AppTab.TEMPLATES -> TemplatesScreen(
@@ -417,6 +532,29 @@ fun WaveSendApp(
         )
     }
 
+    if (showScheduleEditor) {
+        ScheduleEditorSheet(
+            editing = editingSchedule,
+            groups = state.groups,
+            templates = state.templates,
+            defaultGroupId = state.preferences.selectedGroupId,
+            defaultTemplateId = state.preferences.selectedTemplateId,
+            onSave = { id, title, groupId, templateId, customMessage, scheduledAtMillis, repeatType ->
+                viewModel.saveCampaign(
+                    context = context,
+                    existingId = id,
+                    title = title,
+                    groupId = groupId,
+                    templateId = templateId,
+                    customMessage = customMessage,
+                    scheduledAtMillis = scheduledAtMillis,
+                    repeatType = repeatType
+                )
+            },
+            onDismiss = { showScheduleEditor = false }
+        )
+    }
+
     if (showSettings) {
         SettingsSheet(
             preferences = state.preferences,
@@ -428,6 +566,9 @@ fun WaveSendApp(
     }
 
     if (showCsvGuide) {
-        CsvFormatGuideDialog(onDismiss = { showCsvGuide = false })
+        CsvFormatGuideDialog(
+            onShareSample = { WhatsAppLauncher.shareSampleCsv(context) },
+            onDismiss = { showCsvGuide = false }
+        )
     }
 }

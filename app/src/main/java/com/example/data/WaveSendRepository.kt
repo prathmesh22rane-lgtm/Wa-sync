@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.util.ExtraFieldsCodec
+import com.example.util.ImportedContactRow
 import com.example.util.PhoneFormatter
 import kotlinx.coroutines.flow.Flow
 
@@ -7,12 +9,14 @@ class WaveSendRepository(
     private val groupDao: GroupDao,
     private val contactDao: ContactDao,
     private val templateDao: TemplateDao,
-    private val dispatchLogDao: DispatchLogDao
+    private val dispatchLogDao: DispatchLogDao,
+    private val scheduledCampaignDao: ScheduledCampaignDao
 ) {
     val groups: Flow<List<ContactGroupEntity>> = groupDao.observeAll()
     val contacts: Flow<List<ContactEntity>> = contactDao.observeAll()
     val templates: Flow<List<MessageTemplateEntity>> = templateDao.observeAll()
     val dispatchLogs: Flow<List<DispatchLogEntity>> = dispatchLogDao.observeAll()
+    val scheduledCampaigns: Flow<List<ScheduledCampaignEntity>> = scheduledCampaignDao.observeAll()
 
     suspend fun createGroup(name: String): Long {
         val trimmed = name.trim()
@@ -60,8 +64,8 @@ class WaveSendRepository(
         contactDao.deleteAll()
     }
 
-    suspend fun importContacts(
-        parsed: List<Pair<String, String>>,
+    suspend fun importContactRows(
+        rows: List<ImportedContactRow>,
         targetGroupId: Long?,
         defaultCountryCode: String
     ): Pair<Int, Int> {
@@ -72,8 +76,8 @@ class WaveSendRepository(
         val toInsert = mutableListOf<ContactEntity>()
         var duplicates = 0
 
-        for ((rawName, rawPhone) in parsed) {
-            val normalized = PhoneFormatter.normalizeWithCountryCode(rawPhone, defaultCountryCode)
+        for (row in rows) {
+            val normalized = PhoneFormatter.normalizeWithCountryCode(row.phone, defaultCountryCode)
             val digits = PhoneFormatter.digitsOnly(normalized)
             if (digits.length < 7) continue
             if (!existingDigits.add(digits)) {
@@ -82,9 +86,11 @@ class WaveSendRepository(
             }
             toInsert.add(
                 ContactEntity(
-                    name = rawName.trim().ifBlank { PhoneFormatter.formatDisplay(normalized) },
+                    name = row.name.trim().ifBlank { PhoneFormatter.formatDisplay(normalized) },
                     phone = normalized,
                     groupId = targetGroupId,
+                    notes = row.notes.trim(),
+                    extraFields = ExtraFieldsCodec.encode(row.extraFields),
                     status = ContactStatus.PENDING.name
                 )
             )
@@ -122,5 +128,26 @@ class WaveSendRepository(
 
     suspend fun clearDispatchLogs() {
         dispatchLogDao.clearAll()
+    }
+
+    // ---- Scheduled Campaigns ----
+
+    suspend fun upsertCampaign(campaign: ScheduledCampaignEntity): Long {
+        return if (campaign.id == 0L) {
+            scheduledCampaignDao.insert(campaign)
+        } else {
+            scheduledCampaignDao.update(campaign)
+            campaign.id
+        }
+    }
+
+    suspend fun getCampaignById(id: Long): ScheduledCampaignEntity? =
+        scheduledCampaignDao.getById(id)
+
+    suspend fun getEnabledCampaigns(): List<ScheduledCampaignEntity> =
+        scheduledCampaignDao.getAllEnabled()
+
+    suspend fun deleteCampaign(campaign: ScheduledCampaignEntity) {
+        scheduledCampaignDao.delete(campaign)
     }
 }

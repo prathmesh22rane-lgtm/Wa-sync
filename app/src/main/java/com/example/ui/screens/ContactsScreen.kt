@@ -52,6 +52,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.state.WaveSendUiState
 import com.example.ui.theme.MonoFontFamily
+import com.example.util.ExtraFieldsCodec
 import com.example.util.PhoneFormatter
 
 @Composable
@@ -67,6 +68,7 @@ fun ContactsScreen(
     onEditContact: (ContactEntity) -> Unit,
     onDeleteContact: (ContactEntity) -> Unit,
     onLaunchContact: (ContactEntity) -> Unit,
+    onToggleOptOut: (ContactEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -239,6 +241,7 @@ fun ContactsScreen(
                             contact = contact,
                             groupName = state.groupNameFor(contact.groupId),
                             onLaunch = { onLaunchContact(contact) },
+                            onToggleOptOut = { onToggleOptOut(contact) },
                             onEdit = { onEditContact(contact) },
                             onDelete = { onDeleteContact(contact) }
                         )
@@ -257,9 +260,11 @@ private fun ContactListCard(
     contact: ContactEntity,
     groupName: String?,
     onLaunch: () -> Unit,
+    onToggleOptOut: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val extraSummary = ExtraFieldsCodec.formatSummary(contact.extraFields)
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(18.dp),
@@ -290,34 +295,47 @@ private fun ContactListCard(
                 StatusBadge(status = contact.contactStatus)
             }
 
-            if (!groupName.isNullOrBlank() || contact.notes.isNotBlank()) {
+            if (!groupName.isNullOrBlank() || contact.notes.isNotBlank() || extraSummary.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(end = 8.dp)
                 ) {
-                    if (!groupName.isNullOrBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!groupName.isNullOrBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = groupName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        if (contact.notes.isNotBlank()) {
                             Text(
-                                text = groupName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                text = contact.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
-                    if (contact.notes.isNotBlank()) {
+                    if (extraSummary.isNotBlank()) {
                         Text(
-                            text = contact.notes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = extraSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -328,11 +346,23 @@ private fun ContactListCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onLaunch) {
+                androidx.compose.material3.TextButton(onClick = onToggleOptOut) {
+                    Text(
+                        text = if (contact.contactStatus == ContactStatus.OPTED_OUT) "Restore" else "DND",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = onLaunch,
+                    enabled = contact.contactStatus != ContactStatus.OPTED_OUT
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Send,
                         contentDescription = stringResource(R.string.cd_open_whatsapp),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = if (contact.contactStatus == ContactStatus.OPTED_OUT) {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        } else MaterialTheme.colorScheme.primary
                     )
                 }
                 IconButton(onClick = onEdit) {

@@ -37,6 +37,8 @@ import com.example.ui.theme.StatusFailedBg
 import com.example.ui.theme.StatusFailedFg
 import com.example.ui.theme.StatusOpenedBg
 import com.example.ui.theme.StatusOpenedFg
+import com.example.ui.theme.StatusOptedOutBg
+import com.example.ui.theme.StatusOptedOutFg
 import com.example.ui.theme.StatusPendingBg
 import com.example.ui.theme.StatusPendingFg
 import com.example.ui.theme.StatusSentBg
@@ -56,6 +58,7 @@ fun StatusBadge(
         ContactStatus.SENT -> StatusSentBg to StatusSentFg
         ContactStatus.SKIPPED -> StatusSkippedBg to StatusSkippedFg
         ContactStatus.FAILED -> StatusFailedBg to StatusFailedFg
+        ContactStatus.OPTED_OUT -> StatusOptedOutBg to StatusOptedOutFg
     }
     Surface(
         color = bg,
