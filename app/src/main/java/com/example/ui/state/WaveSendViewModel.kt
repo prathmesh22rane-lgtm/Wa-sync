@@ -59,6 +59,9 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 12)
     val events: SharedFlow<String> = _events.asSharedFlow()
 
+    private val _autoOpenTrigger = MutableSharedFlow<Long>(extraBufferCapacity = 4)
+    val autoOpenTrigger: SharedFlow<Long> = _autoOpenTrigger.asSharedFlow()
+
     private var countdownJob: Job? = null
 
     private val dataFlow = combine(
@@ -550,19 +553,30 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         }
 
         stopCountdown()
+        val firstId = pending.first().id
         queueSnapshot.value = QueueSnapshot(
             phase = QueuePhase.READY_TO_SEND,
-            activeContactId = pending.first().id,
+            activeContactId = firstId,
             queueOrderIds = pending.map { it.id },
             processedCount = 0,
             sessionDispatchedSinceBreak = 0,
             awaitingReturnFromWhatsApp = false,
+            lastLaunchAt = 0L,
             sessionStartedAt = System.currentTimeMillis(),
             sessionGroupName = state.selectedGroup?.name ?: "All Contacts",
             sessionTemplateTitle = if (state.activeMessageOverride.isNotBlank()) "Quick Message"
             else state.selectedTemplate?.title ?: "Custom Message",
             activeCampaignId = activeCampaignId
         )
+        _autoOpenTrigger.tryEmit(firstId)
+    }
+
+    fun openContactById(context: Context, contactId: Long) {
+        val state = uiState.value
+        val target = state.contacts.firstOrNull { it.id == contactId } ?: return
+        if (target.contactStatus == ContactStatus.OPTED_OUT) return
+        queueSnapshot.update { it.copy(activeContactId = contactId, phase = QueuePhase.READY_TO_SEND) }
+        openActiveContact(context)
     }
 
     fun launchSingleContact(context: Context, contact: ContactEntity) {
@@ -576,7 +590,15 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             WhatsAppLauncher.renderTemplate(template, contact, state.groupNameFor(contact.groupId))
         } else ""
 
-        when (val outcome = WhatsAppLauncher.launchChat(context, contact.phone, rendered, state.preferences.targetApp)) {
+        when (
+            val outcome = WhatsAppLauncher.launchChat(
+                context = context,
+                phone = contact.phone,
+                message = rendered,
+                preferredApp = state.preferences.targetApp,
+                defaultCountryCode = state.preferences.defaultCountryCode
+            )
+        ) {
             is LaunchOutcome.Opened -> {
                 viewModelScope.launch {
                     if (contact.contactStatus == ContactStatus.PENDING) {
@@ -620,13 +642,22 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             state.groupNameFor(contact.groupId)
         )
 
-        when (val outcome = WhatsAppLauncher.launchChat(context, contact.phone, rendered, state.preferences.targetApp)) {
+        when (
+            val outcome = WhatsAppLauncher.launchChat(
+                context = context,
+                phone = contact.phone,
+                message = rendered,
+                preferredApp = state.preferences.targetApp,
+                defaultCountryCode = state.preferences.defaultCountryCode
+            )
+        ) {
             is LaunchOutcome.Opened -> {
                 viewModelScope.launch {
                     repository.updateContactStatus(contact.id, ContactStatus.OPENED)
                 }
                 preferencesStore.incrementTodaySent(1)
                 val awaitReturn = state.preferences.autoMarkSentOnReturn
+                val now = System.currentTimeMillis()
                 queueSnapshot.update { snap ->
                     val ensureIds = if (snap.queueOrderIds.isEmpty()) {
                         state.scopedContacts.filter { it.contactStatus == ContactStatus.PENDING }.map { it.id }
@@ -634,7 +665,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                     snap.copy(
                         activeContactId = contact.id,
                         queueOrderIds = ensureIds,
-                        sessionStartedAt = if (snap.sessionStartedAt == 0L) System.currentTimeMillis() else snap.sessionStartedAt,
+                        sessionStartedAt = if (snap.sessionStartedAt == 0L) now else snap.sessionStartedAt,
                         sessionGroupName = snap.sessionGroupName.ifBlank { state.selectedGroup?.name ?: "All Contacts" },
                         sessionTemplateTitle = snap.sessionTemplateTitle.ifBlank {
                             if (state.activeMessageOverride.isNotBlank()) "Quick Message"
@@ -642,7 +673,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                         },
                         sessionOpenedCount = snap.sessionOpenedCount + 1,
                         sessionDispatchedSinceBreak = snap.sessionDispatchedSinceBreak + 1,
-                        awaitingReturnFromWhatsApp = awaitReturn
+                        awaitingReturnFromWhatsApp = awaitReturn,
+                        lastLaunchAt = now
                     )
                 }
                 emitMessage(
@@ -673,6 +705,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     fun onAppResumed() {
         val snap = queueSnapshot.value
         if (!snap.awaitingReturnFromWhatsApp) return
+        if (System.currentTimeMillis() - snap.lastLaunchAt < 1200L) return
         val prefs = preferencesStore.preferences.value
         if (!prefs.autoMarkSentOnReturn) {
             queueSnapshot.update { it.copy(awaitingReturnFromWhatsApp = false) }
@@ -855,6 +888,9 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                         remainingSeconds = 0,
                         totalDelaySeconds = 0
                     )
+                }
+                if (preferencesStore.preferences.value.autoAdvanceEnabled) {
+                    _autoOpenTrigger.tryEmit(nextId)
                 }
             }
         }

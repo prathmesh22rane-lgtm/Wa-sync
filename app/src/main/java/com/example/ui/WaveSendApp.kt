@@ -210,6 +210,13 @@ fun WaveSendApp(
         }
     }
 
+    // Automatically open WhatsApp chat on Start Queue & after each pacing countdown
+    LaunchedEffect(Unit) {
+        viewModel.autoOpenTrigger.collect { contactId ->
+            viewModel.openContactById(context, contactId)
+        }
+    }
+
     // Return to Queue tab when pressing system Back from secondary tabs
     BackHandler(enabled = state.selectedTab != AppTab.QUEUE) {
         viewModel.selectTab(AppTab.QUEUE)

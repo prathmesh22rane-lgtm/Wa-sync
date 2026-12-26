@@ -37,6 +37,7 @@ data class QueueSnapshot(
     val processedCount: Int = 0,
     val sessionDispatchedSinceBreak: Int = 0,
     val awaitingReturnFromWhatsApp: Boolean = false,
+    val lastLaunchAt: Long = 0L,
     val sessionStartedAt: Long = 0L,
     val sessionSentCount: Int = 0,
     val sessionOpenedCount: Int = 0,

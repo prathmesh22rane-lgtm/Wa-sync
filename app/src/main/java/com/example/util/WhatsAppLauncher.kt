@@ -77,53 +77,79 @@ object WhatsAppLauncher {
         }.getOrDefault(false)
     }
 
-    fun buildWhatsAppUri(phone: String, message: String): Uri {
-        val digits = PhoneFormatter.digitsOnly(phone)
-        val encoded = URLEncoder.encode(message, "UTF-8")
-        return Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=$encoded")
+    fun normalizePhoneForWhatsApp(phone: String, defaultCountryCode: String = "+91"): String {
+        val normalized = PhoneFormatter.normalizeWithCountryCode(phone, defaultCountryCode)
+        return PhoneFormatter.digitsOnly(normalized)
+    }
+
+    fun encodeMessage(message: String): String {
+        return URLEncoder.encode(message, "UTF-8").replace("+", "%20")
+    }
+
+    fun buildWhatsAppUri(
+        phone: String,
+        message: String,
+        defaultCountryCode: String = "+91",
+        useDirectScheme: Boolean = false
+    ): Uri {
+        val digits = normalizePhoneForWhatsApp(phone, defaultCountryCode)
+        val encoded = encodeMessage(message)
+        val base = if (useDirectScheme) "whatsapp://send" else "https://api.whatsapp.com/send"
+        return Uri.parse("$base?phone=$digits&text=$encoded")
     }
 
     fun launchChat(
         context: Context,
         phone: String,
         message: String,
-        preferredApp: TargetApp
+        preferredApp: TargetApp,
+        defaultCountryCode: String = "+91"
     ): LaunchOutcome {
-        val digits = PhoneFormatter.digitsOnly(phone)
+        val digits = normalizePhoneForWhatsApp(phone, defaultCountryCode)
         if (digits.length < 7) {
             return LaunchOutcome.Failed("Invalid phone number.")
         }
 
-        val uri = buildWhatsAppUri(phone, message)
         val targetPackage = preferredApp.packageName?.takeIf { isPackageInstalled(context, it) }
+        val httpsUri = buildWhatsAppUri(phone, message, defaultCountryCode, useDirectScheme = false)
+        val directUri = buildWhatsAppUri(phone, message, defaultCountryCode, useDirectScheme = true)
 
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val candidates = buildList {
             if (targetPackage != null) {
-                setPackage(targetPackage)
+                add(
+                    Intent(Intent.ACTION_VIEW, directUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        setPackage(targetPackage)
+                    }
+                )
+                add(
+                    Intent(Intent.ACTION_VIEW, httpsUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        setPackage(targetPackage)
+                    }
+                )
             }
-        }
-
-        return try {
-            context.startActivity(intent)
-            val label = when (targetPackage) {
-                TargetApp.WHATSAPP.packageName -> TargetApp.WHATSAPP.label
-                TargetApp.WHATSAPP_BUSINESS.packageName -> TargetApp.WHATSAPP_BUSINESS.label
-                else -> "WhatsApp link"
-            }
-            LaunchOutcome.Opened(label)
-        } catch (_: Exception) {
-            // Fallback to generic handler without package pin
-            try {
-                val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+            add(
+                Intent(Intent.ACTION_VIEW, httpsUri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(fallback)
-                LaunchOutcome.Opened("Browser / Link")
+            )
+        }
+
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent)
+                val label = when (intent.`package`) {
+                    TargetApp.WHATSAPP.packageName -> TargetApp.WHATSAPP.label
+                    TargetApp.WHATSAPP_BUSINESS.packageName -> TargetApp.WHATSAPP_BUSINESS.label
+                    else -> "WhatsApp / Link"
+                }
+                return LaunchOutcome.Opened(label)
             } catch (_: Exception) {
-                LaunchOutcome.Failed("No compatible app found to open this WhatsApp link.")
+                // try next candidate
             }
         }
+        return LaunchOutcome.Failed("No compatible app found to open this WhatsApp link.")
     }
 
     fun shareSampleCsv(context: Context) {

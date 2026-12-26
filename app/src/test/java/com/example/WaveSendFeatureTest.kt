@@ -185,6 +185,13 @@ class WaveSendFeatureTest {
         assertEquals("+919811223344", parsed.rows[1].phone)
     }
 
+    @Test
+    fun `whatsappLauncher normalizes 10-digit Indian numbers and encodes spaces as percent20`() {
+        assertEquals("919209527081", WhatsAppLauncher.normalizePhoneForWhatsApp("9209527081", "+91"))
+        assertEquals("919209527081", WhatsAppLauncher.normalizePhoneForWhatsApp("+91 92095 27081", "+91"))
+        assertEquals("Namaskar%20Rahul%20ji", WhatsAppLauncher.encodeMessage("Namaskar Rahul ji"))
+    }
+
     private fun buildMinimalXlsx(): ByteArray {
         val sharedStrings = """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
