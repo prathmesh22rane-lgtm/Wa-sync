@@ -214,6 +214,16 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         activeMessageOverride.value = text
     }
 
+    fun toggleNativeScheduleMode(enabled: Boolean) {
+        preferencesStore.update { it.copy(nativeScheduleModeEnabled = enabled) }
+        val prefs = preferencesStore.preferences.value
+        val targetTime = AntiSpamPolicy.formatTime(prefs.nativeScheduleHour, prefs.nativeScheduleMinute)
+        emitMessage(
+            if (enabled) "Night Schedule ON: Long-press Send → $targetTime in WhatsApp."
+            else "Instant Send mode ON."
+        )
+    }
+
     fun updatePreferences(
         defaultCountryCode: String = preferencesStore.preferences.value.defaultCountryCode,
         minDelaySeconds: Int = preferencesStore.preferences.value.minDelaySeconds,
@@ -227,7 +237,11 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         safeHoursEnabled: Boolean = preferencesStore.preferences.value.safeHoursEnabled,
         safeHourStart: Int = preferencesStore.preferences.value.safeHourStart,
         safeHourEnd: Int = preferencesStore.preferences.value.safeHourEnd,
-        keepScreenAwake: Boolean = preferencesStore.preferences.value.keepScreenAwake
+        keepScreenAwake: Boolean = preferencesStore.preferences.value.keepScreenAwake,
+        nativeScheduleModeEnabled: Boolean = preferencesStore.preferences.value.nativeScheduleModeEnabled,
+        nativeScheduleHour: Int = preferencesStore.preferences.value.nativeScheduleHour,
+        nativeScheduleMinute: Int = preferencesStore.preferences.value.nativeScheduleMinute,
+        nativeScheduleDelaySeconds: Int = preferencesStore.preferences.value.nativeScheduleDelaySeconds
     ) {
         preferencesStore.update {
             it.copy(
@@ -243,7 +257,11 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 safeHoursEnabled = safeHoursEnabled,
                 safeHourStart = safeHourStart,
                 safeHourEnd = safeHourEnd,
-                keepScreenAwake = keepScreenAwake
+                keepScreenAwake = keepScreenAwake,
+                nativeScheduleModeEnabled = nativeScheduleModeEnabled,
+                nativeScheduleHour = nativeScheduleHour,
+                nativeScheduleMinute = nativeScheduleMinute,
+                nativeScheduleDelaySeconds = nativeScheduleDelaySeconds
             )
         }
     }
@@ -624,26 +642,50 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        if (!safety.isWithinSafeHours) {
+        val prefs = state.preferences
+        val batchQueue = if (prefs.nativeScheduleModeEnabled) {
+            val batchCount = AntiSpamPolicy.computeBatchLimit(
+                pendingCount = pending.size,
+                dailyLimit = prefs.dailySendLimit,
+                sentToday = prefs.todaySentCount
+            )
+            pending.take(batchCount)
+        } else {
+            pending
+        }
+
+        if (batchQueue.isEmpty()) {
+            emitMessage("Today's batch limit (${prefs.dailySendLimit}) is already done! Next batch unlocks tomorrow.")
+            return
+        }
+
+        if (!prefs.nativeScheduleModeEnabled && !safety.isWithinSafeHours) {
             emitMessage(
                 "Heads up: outside safe hours (${AntiSpamPolicy.formatHour(safety.safeHourStart)}–${AntiSpamPolicy.formatHour(safety.safeHourEnd)})."
             )
         }
 
         stopCountdown()
-        val firstId = pending.first().id
+        val firstId = batchQueue.first().id
+        val templateLabel = if (prefs.nativeScheduleModeEnabled) {
+            val targetTime = AntiSpamPolicy.formatTime(prefs.nativeScheduleHour, prefs.nativeScheduleMinute)
+            "Night Schedule ($targetTime)"
+        } else if (state.activeMessageOverride.isNotBlank()) {
+            "Quick Message"
+        } else {
+            state.selectedTemplate?.title ?: "Custom Message"
+        }
         queueSnapshot.value = QueueSnapshot(
             phase = QueuePhase.READY_TO_SEND,
             activeContactId = firstId,
-            queueOrderIds = pending.map { it.id },
+            queueOrderIds = batchQueue.map { it.id },
             processedCount = 0,
             sessionDispatchedSinceBreak = 0,
             awaitingReturnFromWhatsApp = false,
             lastLaunchAt = 0L,
             sessionStartedAt = System.currentTimeMillis(),
             sessionGroupName = state.selectedGroup?.name ?: "All Contacts",
-            sessionTemplateTitle = if (state.activeMessageOverride.isNotBlank()) "Quick Message"
-            else state.selectedTemplate?.title ?: "Custom Message",
+            sessionTemplateTitle = templateLabel,
             activeCampaignId = activeCampaignId
         )
         _autoOpenTrigger.tryEmit(firstId)
@@ -757,16 +799,39 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                         lastLaunchAt = now
                     )
                 }
-                val remainingCount = state.scopedContacts.count { it.contactStatus == ContactStatus.PENDING }
+                val isNightSchedule = state.preferences.nativeScheduleModeEnabled
+                val targetTimeLabel = AntiSpamPolicy.formatTime(
+                    state.preferences.nativeScheduleHour,
+                    state.preferences.nativeScheduleMinute
+                )
+                val remainingCount = if (isNightSchedule) {
+                    val activeOrder = queueSnapshot.value.queueOrderIds
+                    if (activeOrder.isNotEmpty()) {
+                        state.scopedContacts.count {
+                            it.contactStatus == ContactStatus.PENDING && it.id in activeOrder
+                        }
+                    } else {
+                        state.scopedContacts.count { it.contactStatus == ContactStatus.PENDING }
+                    }
+                } else {
+                    state.scopedContacts.count { it.contactStatus == ContactStatus.PENDING }
+                }
                 persistQueueSnapshot(0L)
                 updateKeepAliveNotification(
-                    title = "WaveSend Queue Active",
-                    text = "Waiting in ${outcome.appLabel} for ${contact.name} • $remainingCount left",
+                    title = if (isNightSchedule) "Night Schedule ($targetTimeLabel)" else "WaveSend Queue Active",
+                    text = if (isNightSchedule) {
+                        "Long-press Send → pick $targetTimeLabel in ${outcome.appLabel} • $remainingCount left"
+                    } else {
+                        "Waiting in ${outcome.appLabel} for ${contact.name} • $remainingCount left"
+                    },
                     holdWakeLock = false
                 )
                 emitMessage(
-                    if (awaitReturn) "Tap Send in ${outcome.appLabel}, then press Back to auto-queue next!"
-                    else "Opened ${contact.name} in ${outcome.appLabel}. Tap Send in WhatsApp."
+                    when {
+                        isNightSchedule -> "Long-press Send → pick $targetTimeLabel → press Back!"
+                        awaitReturn -> "Tap Send in ${outcome.appLabel}, then press Back to auto-queue next!"
+                        else -> "Opened ${contact.name} in ${outcome.appLabel}. Tap Send in WhatsApp."
+                    }
                 )
 
                 if (!awaitReturn && state.preferences.autoAdvanceEnabled) {
@@ -954,15 +1019,25 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     private fun startNextCountdownOrCooldown() {
         val prefs = preferencesStore.preferences.value
         val snap = queueSnapshot.value
-        if (prefs.todaySentCount >= prefs.dailySendLimit) {
-            pauseQueue()
-            emitMessage("Daily safe limit (${prefs.dailySendLimit}) reached! Queue paused for account safety.")
-            return
-        }
-
         val nextId = findNextPendingId(afterId = snap.activeContactId)
         if (nextId == null) {
             completeQueueSession()
+            return
+        }
+
+        if (prefs.todaySentCount >= prefs.dailySendLimit) {
+            if (prefs.nativeScheduleModeEnabled) {
+                completeQueueSession()
+            } else {
+                pauseQueue()
+                emitMessage("Daily safe limit (${prefs.dailySendLimit}) reached! Queue paused for account safety.")
+            }
+            return
+        }
+
+        if (prefs.nativeScheduleModeEnabled) {
+            val fastDelay = prefs.nativeScheduleDelaySeconds.coerceIn(2, 30)
+            runCountdownLoop(fastDelay, fastDelay, QueuePhase.COUNTDOWN)
             return
         }
 
@@ -1113,6 +1188,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             .filter { it.contactStatus == ContactStatus.PENDING && it.id != afterId }
         if (scopedPending.isEmpty()) return null
 
+        val isNightSchedule = preferencesStore.preferences.value.nativeScheduleModeEnabled
         if (snap.queueOrderIds.isNotEmpty() && afterId != null) {
             val currentIdx = snap.queueOrderIds.indexOf(afterId)
             val pendingSet = scopedPending.map { it.id }.toSet()
@@ -1122,6 +1198,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                     if (candidate in pendingSet) return candidate
                 }
             }
+            if (isNightSchedule) return null
         }
         return scopedPending.first().id
     }
@@ -1153,7 +1230,13 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             totalDelaySeconds = 0,
             awaitingReturnFromWhatsApp = false
         )
-        emitMessage("Queue complete! Summary saved to History.")
+        val prefs = preferencesStore.preferences.value
+        if (prefs.nativeScheduleModeEnabled) {
+            val targetTime = AntiSpamPolicy.formatTime(prefs.nativeScheduleHour, prefs.nativeScheduleMinute)
+            emitMessage("Tonight's batch complete (for $targetTime)! Wake mode released — screen will sleep automatically.")
+        } else {
+            emitMessage("Queue complete! Summary saved to History.")
+        }
     }
 
     private fun persistSessionLog(snap: QueueSnapshot) {

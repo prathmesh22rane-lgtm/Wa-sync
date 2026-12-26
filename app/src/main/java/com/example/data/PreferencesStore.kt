@@ -20,6 +20,10 @@ data class AppPreferences(
     val safeHourStart: Int = 9,
     val safeHourEnd: Int = 20,
     val keepScreenAwake: Boolean = true,
+    val nativeScheduleModeEnabled: Boolean = false,
+    val nativeScheduleHour: Int = 10,
+    val nativeScheduleMinute: Int = 0,
+    val nativeScheduleDelaySeconds: Int = 4,
     val todayDateKey: String = AntiSpamPolicy.todayKey(),
     val todaySentCount: Int = 0,
     val selectedTemplateId: Long? = null,
@@ -56,6 +60,10 @@ class PreferencesStore(context: Context) {
             safeHourStart = prefs.getInt(KEY_SAFE_HOUR_START, 9).coerceIn(0, 23),
             safeHourEnd = prefs.getInt(KEY_SAFE_HOUR_END, 20).coerceIn(0, 23),
             keepScreenAwake = prefs.getBoolean(KEY_KEEP_SCREEN_AWAKE, true),
+            nativeScheduleModeEnabled = prefs.getBoolean(KEY_NATIVE_SCHEDULE_MODE, false),
+            nativeScheduleHour = prefs.getInt(KEY_NATIVE_SCHEDULE_HOUR, 10).coerceIn(0, 23),
+            nativeScheduleMinute = prefs.getInt(KEY_NATIVE_SCHEDULE_MINUTE, 0).coerceIn(0, 59),
+            nativeScheduleDelaySeconds = prefs.getInt(KEY_NATIVE_SCHEDULE_DELAY, 4).coerceIn(2, 30),
             todayDateKey = currentDay,
             todaySentCount = storedSent,
             selectedTemplateId = templateId,
@@ -80,6 +88,9 @@ class PreferencesStore(context: Context) {
                 batchCooldownMinutes = next.batchCooldownMinutes.coerceIn(1, 30),
                 safeHourStart = next.safeHourStart.coerceIn(0, 23),
                 safeHourEnd = next.safeHourEnd.coerceIn(0, 23),
+                nativeScheduleHour = next.nativeScheduleHour.coerceIn(0, 23),
+                nativeScheduleMinute = next.nativeScheduleMinute.coerceIn(0, 59),
+                nativeScheduleDelaySeconds = next.nativeScheduleDelaySeconds.coerceIn(2, 30),
                 todayDateKey = currentDay,
                 todaySentCount = safeDaySent
             )
@@ -98,6 +109,10 @@ class PreferencesStore(context: Context) {
             .putInt(KEY_SAFE_HOUR_START, updated.safeHourStart)
             .putInt(KEY_SAFE_HOUR_END, updated.safeHourEnd)
             .putBoolean(KEY_KEEP_SCREEN_AWAKE, updated.keepScreenAwake)
+            .putBoolean(KEY_NATIVE_SCHEDULE_MODE, updated.nativeScheduleModeEnabled)
+            .putInt(KEY_NATIVE_SCHEDULE_HOUR, updated.nativeScheduleHour)
+            .putInt(KEY_NATIVE_SCHEDULE_MINUTE, updated.nativeScheduleMinute)
+            .putInt(KEY_NATIVE_SCHEDULE_DELAY, updated.nativeScheduleDelaySeconds)
             .putString(KEY_TODAY_DATE, updated.todayDateKey)
             .putInt(KEY_TODAY_SENT, updated.todaySentCount)
             .putLong(KEY_TEMPLATE_ID, updated.selectedTemplateId ?: -1L)
@@ -124,6 +139,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_SAFE_HOUR_START = "safe_hour_start"
         private const val KEY_SAFE_HOUR_END = "safe_hour_end"
         private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+        private const val KEY_NATIVE_SCHEDULE_MODE = "native_schedule_mode"
+        private const val KEY_NATIVE_SCHEDULE_HOUR = "native_schedule_hour"
+        private const val KEY_NATIVE_SCHEDULE_MINUTE = "native_schedule_minute"
+        private const val KEY_NATIVE_SCHEDULE_DELAY = "native_schedule_delay"
         private const val KEY_TODAY_DATE = "today_date_key"
         private const val KEY_TODAY_SENT = "today_sent_count"
         private const val KEY_TEMPLATE_ID = "selected_template_id"

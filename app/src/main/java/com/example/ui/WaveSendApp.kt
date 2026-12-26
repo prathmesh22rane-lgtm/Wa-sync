@@ -491,7 +491,8 @@ fun WaveSendApp(
                                 onResetQueue = viewModel::resetStatusesForCurrentScope,
                                 onImportCsv = openImportPicker,
                                 onGoToTemplates = { viewModel.selectTab(AppTab.TEMPLATES) },
-                                onSkipCooldown = viewModel::skipCooldownAndContinue
+                                onSkipCooldown = viewModel::skipCooldownAndContinue,
+                                onToggleNativeScheduleMode = viewModel::toggleNativeScheduleMode
                             )
 
                             AppTab.CONTACTS -> ContactsScreen(

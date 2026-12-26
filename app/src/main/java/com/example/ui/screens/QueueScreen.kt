@@ -101,6 +101,7 @@ fun QueueScreen(
     onImportCsv: () -> Unit,
     onGoToTemplates: () -> Unit,
     onSkipCooldown: () -> Unit = {},
+    onToggleNativeScheduleMode: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val total = state.totalInScope
@@ -114,6 +115,13 @@ fun QueueScreen(
 
     val upcoming = state.scopedContacts.filter { it.contactStatus == ContactStatus.PENDING }
     val safety = state.safetyStatus
+    val prefs = state.preferences
+    val scheduleTimeLabel = AntiSpamPolicy.formatTime(prefs.nativeScheduleHour, prefs.nativeScheduleMinute)
+    val tonightBatchSize = AntiSpamPolicy.computeBatchLimit(
+        pendingCount = upcoming.size,
+        dailyLimit = prefs.dailySendLimit,
+        sentToday = prefs.todaySentCount
+    )
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -135,6 +143,28 @@ fun QueueScreen(
                     onStopQueue = onStopQueue,
                     onResetQueue = onResetQueue
                 )
+            }
+
+            // Send Mode Switcher (Instant Send vs Night Schedule via WhatsApp native scheduler)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = !prefs.nativeScheduleModeEnabled,
+                        onClick = { onToggleNativeScheduleMode(false) },
+                        label = { Text("Send Now") },
+                        modifier = Modifier.testTag("mode_instant_chip")
+                    )
+                    FilterChip(
+                        selected = prefs.nativeScheduleModeEnabled,
+                        onClick = { onToggleNativeScheduleMode(true) },
+                        label = { Text("Schedule $scheduleTimeLabel") },
+                        modifier = Modifier.testTag("mode_night_schedule_chip")
+                    )
+                }
             }
 
             // Metrics strip
@@ -174,9 +204,9 @@ fun QueueScreen(
                 }
             }
 
-            // Anti-Spam Safety Strip
+            // Anti-Spam Safety / Night Batch Strip
             item {
-                val warningActive = safety.isDailyLimitReached || !safety.isWithinSafeHours
+                val warningActive = safety.isDailyLimitReached || (!prefs.nativeScheduleModeEnabled && !safety.isWithinSafeHours)
                 Surface(
                     color = if (warningActive) MaterialTheme.colorScheme.tertiaryContainer
                     else MaterialTheme.colorScheme.surfaceVariant,
@@ -196,13 +226,21 @@ fun QueueScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = buildString {
-                                append("Safe Shield: Today ${safety.sentToday}/${safety.dailyLimit}")
-                                append(" • Break in ${safety.messagesUntilCooldown} msgs")
+                            text = if (prefs.nativeScheduleModeEnabled) {
                                 if (safety.isDailyLimitReached) {
-                                    append(" (Daily limit reached)")
-                                } else if (!safety.isWithinSafeHours) {
-                                    append(" (Outside ${AntiSpamPolicy.formatHour(safety.safeHourStart)}–${AntiSpamPolicy.formatHour(safety.safeHourEnd)})")
+                                    "Night Batch done today (${safety.sentToday}/${safety.dailyLimit}). Screen can sleep — next batch tomorrow!"
+                                } else {
+                                    "Night Batch: $tonightBatchSize ready for $scheduleTimeLabel (${safety.sentToday}/${safety.dailyLimit} today) • Phone stays awake until done, then sleeps."
+                                }
+                            } else {
+                                buildString {
+                                    append("Safe Shield: Today ${safety.sentToday}/${safety.dailyLimit}")
+                                    append(" • Break in ${safety.messagesUntilCooldown} msgs")
+                                    if (safety.isDailyLimitReached) {
+                                        append(" (Daily limit reached)")
+                                    } else if (!safety.isWithinSafeHours) {
+                                        append(" (Outside ${AntiSpamPolicy.formatHour(safety.safeHourStart)}–${AntiSpamPolicy.formatHour(safety.safeHourEnd)})")
+                                    }
                                 }
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -282,6 +320,8 @@ fun QueueScreen(
                             phase = state.queue.phase,
                             remainingSeconds = state.queue.remainingSeconds,
                             totalDelaySeconds = state.queue.totalDelaySeconds,
+                            nativeScheduleMode = prefs.nativeScheduleModeEnabled,
+                            nativeScheduleTimeLabel = scheduleTimeLabel,
                             onOpenChat = onOpenActive,
                             onMarkSent = onMarkActiveSent,
                             onSkip = onSkipActive,
@@ -417,7 +457,15 @@ private fun QueueHeroCard(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = "Delay ${state.preferences.minDelaySeconds}–${state.preferences.maxDelaySeconds}s • ${state.preferences.targetApp.label}",
+                                text = if (state.preferences.nativeScheduleModeEnabled) {
+                                    val t = AntiSpamPolicy.formatTime(
+                                        state.preferences.nativeScheduleHour,
+                                        state.preferences.nativeScheduleMinute
+                                    )
+                                    "Night Batch $t • ${state.preferences.nativeScheduleDelaySeconds}s gap • Wake until done"
+                                } else {
+                                    "Delay ${state.preferences.minDelaySeconds}–${state.preferences.maxDelaySeconds}s • ${state.preferences.targetApp.label}"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFE3FBF0)
                             )
@@ -486,9 +534,18 @@ private fun QueueHeroCard(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (state.pendingInScope == 0 && state.totalInScope > 0)
-                                        stringResource(R.string.action_reset_all)
-                                    else stringResource(R.string.action_start_queue)
+                                    text = when {
+                                        state.pendingInScope == 0 && state.totalInScope > 0 ->
+                                            stringResource(R.string.action_reset_all)
+                                        state.preferences.nativeScheduleModeEnabled -> {
+                                            val t = AntiSpamPolicy.formatTime(
+                                                state.preferences.nativeScheduleHour,
+                                                state.preferences.nativeScheduleMinute
+                                            )
+                                            "Start $t Batch"
+                                        }
+                                        else -> stringResource(R.string.action_start_queue)
+                                    }
                                 )
                             }
                         }
@@ -624,6 +681,8 @@ private fun ActiveRecipientCard(
     phase: QueuePhase,
     remainingSeconds: Int,
     totalDelaySeconds: Int,
+    nativeScheduleMode: Boolean = false,
+    nativeScheduleTimeLabel: String = "10:00 AM",
     onOpenChat: () -> Unit,
     onMarkSent: () -> Unit,
     onSkip: () -> Unit,
@@ -654,7 +713,7 @@ private fun ActiveRecipientCard(
                 ContactMonogram(name = contact.name, size = 48.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ACTIVE RECIPIENT",
+                        text = if (nativeScheduleMode) "SCHEDULE FOR $nativeScheduleTimeLabel" else "ACTIVE RECIPIENT",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -672,6 +731,21 @@ private fun ActiveRecipientCard(
                     )
                 }
                 StatusBadge(status = contact.contactStatus)
+            }
+
+            if (nativeScheduleMode) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "In WhatsApp: long-press Send → pick $nativeScheduleTimeLabel → press Back. Phone sleeps once tonight's batch completes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
 
             // Countdown / Anti-spam cooldown banner

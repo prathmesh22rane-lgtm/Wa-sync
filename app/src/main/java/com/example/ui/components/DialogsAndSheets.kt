@@ -567,7 +567,11 @@ fun SettingsSheet(
         safeHoursEnabled: Boolean,
         safeHourStart: Int,
         safeHourEnd: Int,
-        keepScreenAwake: Boolean
+        keepScreenAwake: Boolean,
+        nativeScheduleModeEnabled: Boolean,
+        nativeScheduleHour: Int,
+        nativeScheduleMinute: Int,
+        nativeScheduleDelaySeconds: Int
     ) -> Unit,
     onResetAllStatuses: () -> Unit,
     onDeleteAllContacts: () -> Unit,
@@ -582,6 +586,10 @@ fun SettingsSheet(
     var autoAdvance by remember(preferences) { mutableStateOf(preferences.autoAdvanceEnabled) }
     var autoMarkReturn by remember(preferences) { mutableStateOf(preferences.autoMarkSentOnReturn) }
     var keepScreenAwake by remember(preferences) { mutableStateOf(preferences.keepScreenAwake) }
+    var nativeScheduleMode by remember(preferences) { mutableStateOf(preferences.nativeScheduleModeEnabled) }
+    var nativeScheduleHour by remember(preferences) { mutableStateOf(preferences.nativeScheduleHour) }
+    var nativeScheduleMinute by remember(preferences) { mutableStateOf(preferences.nativeScheduleMinute) }
+    var nativeScheduleDelay by remember(preferences) { mutableStateOf(preferences.nativeScheduleDelaySeconds.toFloat()) }
     var dailyLimit by remember(preferences) { mutableStateOf(preferences.dailySendLimit.toFloat()) }
     var batchSize by remember(preferences) { mutableStateOf(preferences.batchSizeBeforeCooldown.toFloat()) }
     var cooldownMins by remember(preferences) { mutableStateOf(preferences.batchCooldownMinutes.toFloat()) }
@@ -810,6 +818,87 @@ fun SettingsSheet(
                 )
             }
 
+            HorizontalDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Night Schedule (WhatsApp Native)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Prep tonight's daily-limit batch using WhatsApp's built-in scheduled send. Phone stays awake until done, then sleeps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = nativeScheduleMode,
+                        onCheckedChange = { nativeScheduleMode = it }
+                    )
+                }
+                if (nativeScheduleMode) {
+                    val timePickerContext = LocalContext.current
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Target send time", style = MaterialTheme.typography.labelLarge)
+                        OutlinedButton(
+                            onClick = {
+                                TimePickerDialog(
+                                    timePickerContext,
+                                    { _, hourOfDay, minute ->
+                                        nativeScheduleHour = hourOfDay
+                                        nativeScheduleMinute = minute
+                                    },
+                                    nativeScheduleHour,
+                                    nativeScheduleMinute,
+                                    false
+                                ).show()
+                            }
+                        ) {
+                            Text(
+                                text = AntiSpamPolicy.formatTime(nativeScheduleHour, nativeScheduleMinute),
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily)
+                            )
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Gap between contacts", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = "${nativeScheduleDelay.toInt()}s",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = nativeScheduleDelay,
+                            onValueChange = { nativeScheduleDelay = it },
+                            valueRange = 2f..20f
+                        )
+                        Text(
+                            text = "In WhatsApp, long-press Send → pick ${AntiSpamPolicy.formatTime(nativeScheduleHour, nativeScheduleMinute)} → press Back.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1017,7 +1106,11 @@ fun SettingsSheet(
                         safeHoursEnabled,
                         safeHourRange.start.toInt(),
                         safeHourRange.endInclusive.toInt(),
-                        keepScreenAwake
+                        keepScreenAwake,
+                        nativeScheduleMode,
+                        nativeScheduleHour,
+                        nativeScheduleMinute,
+                        nativeScheduleDelay.toInt()
                     )
                     onDismiss()
                 },

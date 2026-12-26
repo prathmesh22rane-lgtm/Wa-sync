@@ -115,4 +115,22 @@ object AntiSpamPolicy {
             "${safe}s"
         }
     }
+
+    fun formatTime(hour: Int, minute: Int): String {
+        val h = hour.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val amPm = if (h < 12) "AM" else "PM"
+        val displayHour = when {
+            h == 0 -> 12
+            h > 12 -> h - 12
+            else -> h
+        }
+        val mm = m.toString().padStart(2, '0')
+        return "$displayHour:$mm $amPm"
+    }
+
+    fun computeBatchLimit(pendingCount: Int, dailyLimit: Int, sentToday: Int): Int {
+        val remainingToday = (dailyLimit.coerceAtLeast(1) - sentToday.coerceAtLeast(0)).coerceAtLeast(0)
+        return pendingCount.coerceAtLeast(0).coerceAtMost(remainingToday)
+    }
 }

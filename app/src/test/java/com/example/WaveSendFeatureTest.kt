@@ -203,6 +203,18 @@ class WaveSendFeatureTest {
         assertEquals("18s", AntiSpamPolicy.formatDuration(18))
     }
 
+    @Test
+    fun `formatTime and computeBatchLimit slice Night Schedule batches accurately`() {
+        assertEquals("10:00 AM", AntiSpamPolicy.formatTime(10, 0))
+        assertEquals("12:05 AM", AntiSpamPolicy.formatTime(0, 5))
+        assertEquals("3:30 PM", AntiSpamPolicy.formatTime(15, 30))
+
+        assertEquals(50, AntiSpamPolicy.computeBatchLimit(pendingCount = 200, dailyLimit = 50, sentToday = 0))
+        assertEquals(5, AntiSpamPolicy.computeBatchLimit(pendingCount = 200, dailyLimit = 50, sentToday = 45))
+        assertEquals(0, AntiSpamPolicy.computeBatchLimit(pendingCount = 200, dailyLimit = 50, sentToday = 50))
+        assertEquals(12, AntiSpamPolicy.computeBatchLimit(pendingCount = 12, dailyLimit = 50, sentToday = 0))
+    }
+
     private fun buildMinimalXlsx(): ByteArray {
         val sharedStrings = """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
