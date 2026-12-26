@@ -192,6 +192,17 @@ class WaveSendFeatureTest {
         assertEquals("Namaskar%20Rahul%20ji", WhatsAppLauncher.encodeMessage("Namaskar Rahul ji"))
     }
 
+    @Test
+    fun `computeRemainingSeconds uses wall clock and never drifts negative`() {
+        assertEquals(0, AntiSpamPolicy.computeRemainingSeconds(targetMillis = 10_000L, nowMillis = 10_000L))
+        assertEquals(0, AntiSpamPolicy.computeRemainingSeconds(targetMillis = 10_000L, nowMillis = 15_000L))
+        assertEquals(1, AntiSpamPolicy.computeRemainingSeconds(targetMillis = 10_001L, nowMillis = 10_000L))
+        assertEquals(15, AntiSpamPolicy.computeRemainingSeconds(targetMillis = 25_000L, nowMillis = 10_000L))
+        assertEquals(12, AntiSpamPolicy.computeRemainingSeconds(targetMillis = 22_000L, nowMillis = 10_400L))
+        assertEquals("1m 5s", AntiSpamPolicy.formatDuration(65))
+        assertEquals("18s", AntiSpamPolicy.formatDuration(18))
+    }
+
     private fun buildMinimalXlsx(): ByteArray {
         val sharedStrings = """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>

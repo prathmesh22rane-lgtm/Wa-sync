@@ -94,4 +94,25 @@ object AntiSpamPolicy {
         }
         return "$display:00 $amPm"
     }
+
+    /**
+     * Computes remaining countdown seconds using wall-clock time so Doze/sleep
+     * throttling never drifts or freezes a queue timer.
+     */
+    fun computeRemainingSeconds(targetMillis: Long, nowMillis: Long = System.currentTimeMillis()): Int {
+        val remainingMs = targetMillis - nowMillis
+        if (remainingMs <= 0L) return 0
+        return ((remainingMs + 999L) / 1000L).toInt()
+    }
+
+    fun formatDuration(seconds: Int): String {
+        val safe = seconds.coerceAtLeast(0)
+        return if (safe >= 60) {
+            val m = safe / 60
+            val s = safe % 60
+            "${m}m ${s}s"
+        } else {
+            "${safe}s"
+        }
+    }
 }

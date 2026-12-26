@@ -16,15 +16,17 @@ import com.example.R
 
 object NotificationHelper {
     const val CHANNEL_ID = "wavesend_scheduled_campaigns"
+    const val QUEUE_CHANNEL_ID = "wavesend_queue_active"
     private const val CHANNEL_NAME = "Scheduled Campaigns"
     private const val CHANNEL_DESC = "Alerts when a scheduled WhatsApp queue is ready to dispatch safely on your phone."
+    private const val QUEUE_CHANNEL_NAME = "Active Queue Timer"
+    private const val QUEUE_CHANNEL_DESC = "Silent status showing live pacing countdown while a queue runs."
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
-            val existing = manager.getNotificationChannel(CHANNEL_ID)
-            if (existing == null) {
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     CHANNEL_NAME,
@@ -34,6 +36,18 @@ object NotificationHelper {
                     enableVibration(true)
                 }
                 manager.createNotificationChannel(channel)
+            }
+            if (manager.getNotificationChannel(QUEUE_CHANNEL_ID) == null) {
+                val queueChannel = NotificationChannel(
+                    QUEUE_CHANNEL_ID,
+                    QUEUE_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = QUEUE_CHANNEL_DESC
+                    setShowBadge(false)
+                    enableVibration(false)
+                }
+                manager.createNotificationChannel(queueChannel)
             }
         }
     }

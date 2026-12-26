@@ -833,6 +833,118 @@ fun SettingsSheet(
                 )
             }
 
+            val settingsContext = LocalContext.current
+            val settingsLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            val powerManager = remember(settingsContext) {
+                settingsContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            }
+            var isIgnoringBatteryOpt by remember(settingsContext) {
+                mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(settingsContext.packageName) ?: true)
+            }
+            var hasNotifPerm by remember(settingsContext) {
+                mutableStateOf(com.example.scheduler.NotificationHelper.hasNotificationPermission(settingsContext))
+            }
+            androidx.compose.runtime.DisposableEffect(settingsLifecycleOwner, settingsContext) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        isIgnoringBatteryOpt = powerManager?.isIgnoringBatteryOptimizations(settingsContext.packageName) ?: true
+                        hasNotifPerm = com.example.scheduler.NotificationHelper.hasNotificationPermission(settingsContext)
+                    }
+                }
+                settingsLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { settingsLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Background battery access",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Text(
+                                text = if (isIgnoringBatteryOpt) {
+                                    "Unrestricted — timer stays alive when screen turns off."
+                                } else {
+                                    "Restricted — OEM battery saver may stop your timer."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!isIgnoringBatteryOpt) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val direct = android.content.Intent(
+                                        android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        android.net.Uri.parse("package:${settingsContext.packageName}")
+                                    )
+                                    val fallback = android.content.Intent(
+                                        android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                                    )
+                                    runCatching { settingsContext.startActivity(direct) }
+                                        .onFailure { runCatching { settingsContext.startActivity(fallback) } }
+                                }
+                            ) {
+                                Text("Allow")
+                            }
+                        }
+                    }
+                    if (!hasNotifPerm) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Notifications disabled",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    text = "Enable so WaveSend can show live countdown & Next Ready alerts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = android.content.Intent(
+                                        android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                                    ).putExtra(
+                                        android.provider.Settings.EXTRA_APP_PACKAGE,
+                                        settingsContext.packageName
+                                    )
+                                    runCatching { settingsContext.startActivity(intent) }
+                                }
+                            ) {
+                                Text("Enable")
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Tip: Android blocks opening WhatsApp on a locked screen. For free semi-auto sending, set Phone Settings → Display → Screen timeout to 5–10 min.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = countryCode,
                 onValueChange = { countryCode = it.filter { ch -> ch.isDigit() || ch == '+' }.take(5) },

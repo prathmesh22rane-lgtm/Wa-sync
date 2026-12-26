@@ -13,6 +13,7 @@ import com.example.data.ContactStatus
 import com.example.data.DispatchLogEntity
 import com.example.data.MessageTemplateEntity
 import com.example.data.PreferencesStore
+import com.example.data.QueueStateStore
 import com.example.data.RepeatType
 import com.example.data.ScheduledCampaignEntity
 import com.example.data.TargetApp
@@ -20,6 +21,7 @@ import com.example.data.WaveSendDatabase
 import com.example.data.WaveSendRepository
 import com.example.scheduler.CampaignScheduler
 import com.example.scheduler.NotificationHelper
+import com.example.scheduler.QueueKeepAliveService
 import com.example.util.AntiSpamPolicy
 import com.example.util.CsvContactParser
 import com.example.util.LaunchOutcome
@@ -50,6 +52,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         scheduledCampaignDao = db.scheduledCampaignDao()
     )
     private val preferencesStore = PreferencesStore(application)
+    private val queueStateStore = QueueStateStore(application)
 
     private val selectedTab = MutableStateFlow(AppTab.QUEUE)
     private val searchQuery = MutableStateFlow("")
@@ -64,8 +67,62 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     val autoOpenTrigger: SharedFlow<Long> = _autoOpenTrigger.asSharedFlow()
 
     private var countdownJob: Job? = null
+    private var countdownTargetMillis: Long = 0L
     private var isAppInForeground = true
     private var pendingAutoOpenId: Long? = null
+
+    init {
+        restoreSavedQueueIfAny()
+    }
+
+    private fun restoreSavedQueueIfAny() {
+        val restored = queueStateStore.load() ?: return
+        val snap = restored.snapshot
+        val now = System.currentTimeMillis()
+        when (snap.phase) {
+            QueuePhase.COUNTDOWN, QueuePhase.COOLDOWN -> {
+                val remaining = AntiSpamPolicy.computeRemainingSeconds(restored.countdownTargetMillis, now)
+                if (remaining > 0) {
+                    queueSnapshot.value = snap.copy(remainingSeconds = remaining)
+                    runCountdownLoop(
+                        startSeconds = remaining,
+                        totalSeconds = snap.totalDelaySeconds.coerceAtLeast(remaining),
+                        phase = snap.phase,
+                        existingTargetMillis = restored.countdownTargetMillis
+                    )
+                } else {
+                    queueSnapshot.value = snap.copy(
+                        phase = QueuePhase.READY_TO_SEND,
+                        remainingSeconds = 0,
+                        totalDelaySeconds = 0,
+                        awaitingReturnFromWhatsApp = false
+                    )
+                    queueStateStore.save(queueSnapshot.value, 0L)
+                }
+            }
+            QueuePhase.READY_TO_SEND, QueuePhase.PAUSED -> {
+                queueSnapshot.value = snap
+            }
+            else -> Unit
+        }
+    }
+
+    private fun persistQueueSnapshot(targetMillis: Long = countdownTargetMillis) {
+        queueStateStore.save(queueSnapshot.value, targetMillis)
+    }
+
+    private fun updateKeepAliveNotification(title: String, text: String, holdWakeLock: Boolean) {
+        QueueKeepAliveService.startOrUpdate(
+            context = getApplication(),
+            title = title,
+            text = text,
+            holdWakeLock = holdWakeLock
+        )
+    }
+
+    private fun stopKeepAliveNotification() {
+        QueueKeepAliveService.stop(getApplication())
+    }
 
     fun setForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
@@ -265,6 +322,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     fun resetStatusesForCurrentScope() {
         viewModelScope.launch {
             stopCountdown()
+            stopKeepAliveNotification()
+            queueStateStore.clear()
             repository.resetStatusesForScope(uiState.value.preferences.selectedGroupId)
             queueSnapshot.value = QueueSnapshot()
             emitMessage("Statuses reset to Pending (Opted Out contacts stay protected).")
@@ -274,6 +333,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     fun deleteAllContacts() {
         viewModelScope.launch {
             stopCountdown()
+            stopKeepAliveNotification()
+            queueStateStore.clear()
             repository.deleteAllContacts()
             queueSnapshot.value = QueueSnapshot()
             emitMessage("All contacts cleared.")
@@ -696,6 +757,13 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                         lastLaunchAt = now
                     )
                 }
+                val remainingCount = state.scopedContacts.count { it.contactStatus == ContactStatus.PENDING }
+                persistQueueSnapshot(0L)
+                updateKeepAliveNotification(
+                    title = "WaveSend Queue Active",
+                    text = "Waiting in ${outcome.appLabel} for ${contact.name} • $remainingCount left",
+                    holdWakeLock = false
+                )
                 emitMessage(
                     if (awaitReturn) "Tap Send in ${outcome.appLabel}, then press Back to auto-queue next!"
                     else "Opened ${contact.name} in ${outcome.appLabel}. Tap Send in WhatsApp."
@@ -829,9 +897,11 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     fun pauseQueue() {
         stopCountdown()
+        stopKeepAliveNotification()
         pendingAutoOpenId = null
         NotificationHelper.cancelNextRecipientNotification(getApplication())
         queueSnapshot.update { it.copy(phase = QueuePhase.PAUSED, awaitingReturnFromWhatsApp = false) }
+        persistQueueSnapshot(0L)
     }
 
     fun resumeQueue() {
@@ -845,11 +915,14 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             )
         } else {
             queueSnapshot.update { it.copy(phase = QueuePhase.READY_TO_SEND) }
+            persistQueueSnapshot(0L)
         }
     }
 
     fun stopQueue() {
         stopCountdown()
+        stopKeepAliveNotification()
+        queueStateStore.clear()
         pendingAutoOpenId = null
         NotificationHelper.cancelNextRecipientNotification(getApplication())
         val snap = queueSnapshot.value
@@ -875,6 +948,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 awaitingReturnFromWhatsApp = false
             )
         }
+        persistQueueSnapshot(0L)
     }
 
     private fun startNextCountdownOrCooldown() {
@@ -908,19 +982,60 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         runCountdownLoop(delaySec, delaySec, QueuePhase.COUNTDOWN)
     }
 
-    private fun runCountdownLoop(startSeconds: Int, totalSeconds: Int, phase: QueuePhase) {
+    private fun runCountdownLoop(
+        startSeconds: Int,
+        totalSeconds: Int,
+        phase: QueuePhase,
+        existingTargetMillis: Long? = null
+    ) {
         stopCountdown()
+        val safeStart = startSeconds.coerceAtLeast(1)
+        val safeTotal = totalSeconds.coerceAtLeast(safeStart)
+        val targetMillis = existingTargetMillis
+            ?: (System.currentTimeMillis() + safeStart * 1000L)
+        countdownTargetMillis = targetMillis
+
+        queueSnapshot.update {
+            it.copy(
+                phase = phase,
+                remainingSeconds = safeStart,
+                totalDelaySeconds = safeTotal
+            )
+        }
+        persistQueueSnapshot(targetMillis)
+
         countdownJob = viewModelScope.launch {
-            for (sec in startSeconds downTo 1) {
-                queueSnapshot.update {
-                    it.copy(
-                        phase = phase,
-                        remainingSeconds = sec,
-                        totalDelaySeconds = totalSeconds.coerceAtLeast(1)
+            var lastShownSec = -1
+            while (true) {
+                val now = System.currentTimeMillis()
+                val remainingSec = AntiSpamPolicy.computeRemainingSeconds(targetMillis, now)
+                if (remainingSec <= 0) break
+
+                if (remainingSec != lastShownSec) {
+                    lastShownSec = remainingSec
+                    queueSnapshot.update {
+                        it.copy(
+                            phase = phase,
+                            remainingSeconds = remainingSec,
+                            totalDelaySeconds = safeTotal
+                        )
+                    }
+                    val remainingPending = uiState.value.scopedContacts
+                        .count { it.contactStatus == ContactStatus.PENDING && it.id != queueSnapshot.value.activeContactId }
+                    val timeLabel = AntiSpamPolicy.formatDuration(remainingSec)
+                    val title = if (phase == QueuePhase.COOLDOWN) "WaveSend Cooldown Break" else "WaveSend Queue Active"
+                    updateKeepAliveNotification(
+                        title = title,
+                        text = "Next WhatsApp in $timeLabel • $remainingPending pending",
+                        holdWakeLock = true
                     )
                 }
-                delay(1000L)
+
+                val remainingMs = (targetMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+                delay(minOf(1000L, remainingMs))
             }
+
+            countdownTargetMillis = 0L
             val nextId = findNextPendingId(afterId = queueSnapshot.value.activeContactId)
             if (nextId == null) {
                 completeQueueSession()
@@ -933,10 +1048,12 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                         totalDelaySeconds = 0
                     )
                 }
+                persistQueueSnapshot(0L)
                 if (preferencesStore.preferences.value.autoAdvanceEnabled) {
                     if (isAppInForeground) {
                         _autoOpenTrigger.tryEmit(nextId)
                     } else {
+                        stopKeepAliveNotification()
                         pendingAutoOpenId = nextId
                         val state = uiState.value
                         val nextContact = state.contacts.firstOrNull { it.id == nextId }
@@ -947,6 +1064,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                             remainingCount = remaining.coerceAtLeast(1)
                         )
                     }
+                } else {
+                    stopKeepAliveNotification()
                 }
             }
         }
@@ -974,6 +1093,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             if (isAppInForeground) {
                 _autoOpenTrigger.tryEmit(nextId)
             } else {
+                stopKeepAliveNotification()
                 pendingAutoOpenId = nextId
                 val state = uiState.value
                 val nextContact = state.contacts.firstOrNull { it.id == nextId }
@@ -1008,6 +1128,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     private fun completeQueueSession() {
         stopCountdown()
+        stopKeepAliveNotification()
+        queueStateStore.clear()
         pendingAutoOpenId = null
         NotificationHelper.cancelNextRecipientNotification(getApplication())
         val snap = queueSnapshot.value
@@ -1058,6 +1180,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     private fun stopCountdown() {
         countdownJob?.cancel()
         countdownJob = null
+        countdownTargetMillis = 0L
     }
 
     private fun emitMessage(message: String) {
@@ -1066,6 +1189,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         stopCountdown()
+        stopKeepAliveNotification()
         super.onCleared()
     }
 
