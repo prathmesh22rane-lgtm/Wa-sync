@@ -57,7 +57,7 @@
     <string name="label_target_app">Preferred app</string>
 
     <string name="empty_contacts_title">Your contact list is ready</string>
-    <string name="empty_contacts_body">Import an Excel (.xlsx) or CSV file with Name and Phone columns directly on your phone, or add contacts manually.</string>
+    <string name="empty_contacts_body">Import an Excel (.xlsx), CSV, or vCard (.vcf) file — or use Paste List / Phone Contacts to add group members safely.</string>
     <string name="empty_templates_title">Craft reusable messages</string>
     <string name="empty_templates_body">Write once and personalize every chat with {name}, {first_name}, {phone}, {group}, custom Excel columns, and spintax like {Namaskar|Hello|Hi}.</string>
     <string name="empty_schedules_title">Automate on your phone</string>

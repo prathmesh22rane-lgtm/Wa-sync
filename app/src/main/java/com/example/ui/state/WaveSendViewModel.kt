@@ -313,8 +313,38 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 val suffix = if (extras.isNotEmpty()) " (skipped $extras)" else ""
                 emitMessage("Imported $added contacts from ${parsed.fileName}$suffix$colNote")
             }.onFailure { err ->
-                emitMessage(err.message ?: "Failed to read Excel/CSV file.")
+                emitMessage(err.message ?: "Failed to read Excel/CSV/VCF file.")
             }
+        }
+    }
+
+    fun importExtractedRows(
+        rows: List<com.example.util.ImportedContactRow>,
+        targetGroupId: Long?,
+        newGroupName: String,
+        sourceLabel: String
+    ) {
+        if (rows.isEmpty()) {
+            emitMessage("No valid phone numbers found to import.")
+            return
+        }
+        viewModelScope.launch {
+            val trimmedNewGroup = newGroupName.trim()
+            val resolvedGroupId = if (trimmedNewGroup.isNotEmpty()) {
+                val createdId = repository.createGroup(trimmedNewGroup)
+                preferencesStore.update { it.copy(selectedGroupId = createdId) }
+                createdId
+            } else {
+                targetGroupId
+            }
+            val (added, duplicates) = repository.importContactRows(
+                rows = rows,
+                targetGroupId = resolvedGroupId,
+                defaultCountryCode = preferencesStore.preferences.value.defaultCountryCode
+            )
+            val dupNote = if (duplicates > 0) " (skipped $duplicates duplicates)" else ""
+            val groupNote = if (trimmedNewGroup.isNotEmpty()) " into \"$trimmedNewGroup\"" else ""
+            emitMessage("Added $added contacts from $sourceLabel$groupNote$dupNote.")
         }
     }
 

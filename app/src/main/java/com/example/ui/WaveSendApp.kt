@@ -1,7 +1,9 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,9 +77,12 @@ import com.example.scheduler.NotificationHelper
 import com.example.ui.components.ContactEditorSheet
 import com.example.ui.components.CsvFormatGuideDialog
 import com.example.ui.components.GroupManagerSheet
+import com.example.ui.components.PhoneContactsPickerSheet
 import com.example.ui.components.ScheduleEditorSheet
 import com.example.ui.components.SettingsSheet
+import com.example.ui.components.SmartPasteImportSheet
 import com.example.ui.components.TemplateEditorSheet
+import kotlinx.coroutines.launch
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.QueueScreen
@@ -118,6 +124,9 @@ fun WaveSendApp(
 
     var showSettings by remember { mutableStateOf(false) }
     var showCsvGuide by remember { mutableStateOf(false) }
+    var showSmartPaste by remember { mutableStateOf(false) }
+    var showPhoneContactsPicker by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     // Automatically advance queue when returning from WhatsApp after tapping Send
     DisposableEffect(lifecycleOwner) {
@@ -143,7 +152,32 @@ fun WaveSendApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    // Zero-permission SAF document picker for Excel (.xlsx) / CSV / TXT files
+    // Permission launcher for optional Phone Contacts multi-select picker
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showPhoneContactsPicker = true
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Contacts permission is needed to pick saved contacts.")
+            }
+        }
+    }
+
+    val openPhoneContactsPicker: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showPhoneContactsPicker = true
+        } else {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    // Zero-permission SAF document picker for Excel (.xlsx) / CSV / TXT / vCard (.vcf) files
     val excelCsvPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -160,6 +194,8 @@ fun WaveSendApp(
                 "text/csv",
                 "text/comma-separated-values",
                 "text/tab-separated-values",
+                "text/vcard",
+                "text/x-vcard",
                 "text/plain",
                 "*/*"
             )
@@ -446,7 +482,9 @@ fun WaveSendApp(
                                 onLaunchContact = { contact ->
                                     viewModel.launchSingleContact(context, contact)
                                 },
-                                onToggleOptOut = viewModel::toggleContactOptOut
+                                onToggleOptOut = viewModel::toggleContactOptOut,
+                                onPasteList = { showSmartPaste = true },
+                                onPickPhoneContacts = openPhoneContactsPicker
                             )
 
                             AppTab.SCHEDULES -> SchedulesScreen(
@@ -569,6 +607,38 @@ fun WaveSendApp(
         CsvFormatGuideDialog(
             onShareSample = { WhatsAppLauncher.shareSampleCsv(context) },
             onDismiss = { showCsvGuide = false }
+        )
+    }
+
+    if (showSmartPaste) {
+        SmartPasteImportSheet(
+            groups = state.groups,
+            defaultGroupId = state.preferences.selectedGroupId,
+            onImport = { rows, targetGroupId, newGroupName ->
+                viewModel.importExtractedRows(
+                    rows = rows,
+                    targetGroupId = targetGroupId,
+                    newGroupName = newGroupName,
+                    sourceLabel = "Paste List"
+                )
+            },
+            onDismiss = { showSmartPaste = false }
+        )
+    }
+
+    if (showPhoneContactsPicker) {
+        PhoneContactsPickerSheet(
+            groups = state.groups,
+            defaultGroupId = state.preferences.selectedGroupId,
+            onImport = { rows, targetGroupId, newGroupName ->
+                viewModel.importExtractedRows(
+                    rows = rows,
+                    targetGroupId = targetGroupId,
+                    newGroupName = newGroupName,
+                    sourceLabel = "Phone Contacts"
+                )
+            },
+            onDismiss = { showPhoneContactsPicker = false }
         )
     }
 }

@@ -1162,11 +1162,11 @@ fun CsvFormatGuideDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Excel (.xlsx) & CSV Guide") },
+        title = { Text("Contact Import Guide") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Import any .xlsx Excel spreadsheet, .csv, or .txt file directly from your phone. Extra columns like City or Amount become template tags like {city} and {amount}.",
+                    text = "Import contacts directly on your phone using:\n• Excel (.xlsx), CSV, TXT, or vCard (.vcf)\n• Paste List (copied group member numbers/text)\n• Phone Contacts (multi-select saved contacts)",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Surface(
@@ -1181,7 +1181,7 @@ fun CsvFormatGuideDialog(
                     )
                 }
                 Text(
-                    text = "Headers (English or Marathi like नाव, नंबर) are detected automatically, 10-digit numbers get your default country code (+91), and duplicates are skipped.",
+                    text = "Headers (English or Marathi like नाव, नंबर) are auto-detected, extra columns become {city} tags, 10-digit numbers get +91, and duplicates are skipped.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

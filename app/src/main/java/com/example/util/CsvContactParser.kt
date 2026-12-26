@@ -66,13 +66,16 @@ object CsvContactParser {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: error("Could not open selected file.")
 
-            val looksLikeXlsx = fileName.lowercase(Locale.ROOT).endsWith(".xlsx") ||
+            val lowerName = fileName.lowercase(Locale.ROOT)
+            val looksLikeXlsx = lowerName.endsWith(".xlsx") ||
                 mimeType.contains("spreadsheetml") ||
                 (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
+            val looksLikeVcf = lowerName.endsWith(".vcf") ||
+                mimeType.contains("vcard")
 
             when {
                 looksLikeXlsx -> parseXlsxStream(fileName, ByteArrayInputStream(bytes))
-                fileName.lowercase(Locale.ROOT).endsWith(".xls") -> {
+                lowerName.endsWith(".xls") -> {
                     error("Old .xls format is not supported directly. Please save as .xlsx or .csv in Excel/Google Sheets.")
                 }
                 else -> {
@@ -82,7 +85,13 @@ object CsvContactParser {
                             if (line.isNotBlank()) rawLines.add(line)
                         }
                     }
-                    parseLines(fileName, rawLines)
+                    val startsWithVcard = rawLines.firstOrNull()?.trim()?.removePrefix("\uFEFF")
+                        ?.equals("BEGIN:VCARD", ignoreCase = true) == true
+                    if (looksLikeVcf || startsWithVcard) {
+                        VcfContactParser.parseLines(fileName, rawLines)
+                    } else {
+                        parseLines(fileName, rawLines)
+                    }
                 }
             }
         }
@@ -106,7 +115,8 @@ object CsvContactParser {
                         sheetXml = zip.readBytes()
                     }
                     name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml") -> {
-                        if (fallbackSheetName == null || name < fallbackSheetName!!) {
+                        val currentFallback = fallbackSheetName
+                        if (currentFallback == null || name < currentFallback) {
                             fallbackSheetName = name
                             fallbackSheetXml = zip.readBytes()
                         }

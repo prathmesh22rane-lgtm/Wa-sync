@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GroupWork
@@ -69,6 +71,8 @@ fun ContactsScreen(
     onDeleteContact: (ContactEntity) -> Unit,
     onLaunchContact: (ContactEntity) -> Unit,
     onToggleOptOut: (ContactEntity) -> Unit = {},
+    onPasteList: () -> Unit = {},
+    onPickPhoneContacts: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -79,48 +83,84 @@ fun ContactsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Action Bar: Import CSV + Groups + Help
+            // Action Bar: Import Excel/CSV/VCF + Groups + Help
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = onImportCsv,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("import_csv_button")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.UploadFile,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_import_csv))
+                        Button(
+                            onClick = onImportCsv,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("import_csv_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.UploadFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_import_csv))
+                        }
+                        OutlinedButton(
+                            onClick = onManageGroups,
+                            modifier = Modifier.testTag("manage_groups_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.GroupWork,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_manage_groups))
+                        }
+                        IconButton(
+                            onClick = onShowCsvHelp,
+                            modifier = Modifier.testTag("csv_help_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.HelpOutline,
+                                contentDescription = stringResource(R.string.cd_help_csv),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onManageGroups,
-                        modifier = Modifier.testTag("manage_groups_button")
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.GroupWork,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_manage_groups))
-                    }
-                    IconButton(
-                        onClick = onShowCsvHelp,
-                        modifier = Modifier.testTag("csv_help_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.HelpOutline,
-                            contentDescription = stringResource(R.string.cd_help_csv),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        OutlinedButton(
+                            onClick = onPasteList,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("paste_list_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Paste List", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onPickPhoneContacts,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("phone_contacts_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Contacts,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Phone Contacts", maxLines = 1)
+                        }
                     }
                 }
             }

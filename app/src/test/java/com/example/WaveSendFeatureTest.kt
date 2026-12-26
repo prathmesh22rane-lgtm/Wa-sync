@@ -7,6 +7,8 @@ import com.example.util.AntiSpamPolicy
 import com.example.util.CsvContactParser
 import com.example.util.ExtraFieldsCodec
 import com.example.util.PhoneFormatter
+import com.example.util.SmartTextExtractor
+import com.example.util.VcfContactParser
 import com.example.util.WhatsAppLauncher
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -136,6 +138,51 @@ class WaveSendFeatureTest {
 
         val nextWeekly = CampaignScheduler.computeNextTriggerMillis(pastDaily, RepeatType.WEEKLY, now)
         assertTrue(nextWeekly > now)
+    }
+
+    @Test
+    fun `smartTextExtractor extracts WhatsApp copied numbers with invisible marks and names`() {
+        val raw = """
+            1. Rahul Patil - ${'\u200E'}+91 98765 43210${'\u200E'}
+            ~Sneha Kulkarni
+            +91 98223-34455
+            +91 97654 32109, +91 98765 43210
+            Meeting on 26/12/2026
+        """.trimIndent()
+
+        val extracted = SmartTextExtractor.extract(raw)
+        assertEquals(3, extracted.size)
+        assertEquals("Rahul Patil", extracted[0].name)
+        assertEquals("+919876543210", extracted[0].phone)
+        assertEquals("Sneha Kulkarni", extracted[1].name)
+        assertEquals("+919822334455", extracted[1].phone)
+        assertEquals("+919765432109", extracted[2].phone)
+    }
+
+    @Test
+    fun `vcfContactParser reads vCard 3 and 4 contacts with unfolding and extra org`() {
+        val vcfLines = listOf(
+            "BEGIN:VCARD",
+            "VERSION:3.0",
+            "FN:Amit Deshmukh",
+            "ORG:Deshmukh Traders;Pune",
+            "TEL;TYPE=CELL:+91 97654 32109",
+            "TEL;TYPE=WORK:123",
+            "END:VCARD",
+            "BEGIN:VCARD",
+            "VERSION:4.0",
+            "N:Kulkarni;Priya;;;",
+            "TEL;VALUE=URI:+919811223344",
+            "END:VCARD"
+        )
+        val parsed = VcfContactParser.parseLines("group.vcf", vcfLines)
+        assertEquals(2, parsed.rows.size)
+        assertEquals(1, parsed.skippedInvalid)
+        assertEquals("Amit Deshmukh", parsed.rows[0].name)
+        assertEquals("+919765432109", parsed.rows[0].phone)
+        assertEquals("Deshmukh Traders", parsed.rows[0].extraFields["company"])
+        assertEquals("Priya Kulkarni", parsed.rows[1].name)
+        assertEquals("+919811223344", parsed.rows[1].phone)
     }
 
     private fun buildMinimalXlsx(): ByteArray {
