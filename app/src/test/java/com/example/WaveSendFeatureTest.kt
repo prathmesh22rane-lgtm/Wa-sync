@@ -215,6 +215,58 @@ class WaveSendFeatureTest {
         assertEquals(12, AntiSpamPolicy.computeBatchLimit(pendingCount = 12, dailyLimit = 50, sentToday = 0))
     }
 
+    @Test
+    fun `phoneContactsLoader matches WhatsApp JID digits per number and falls back to contactId`() {
+        assertEquals(
+            "919876543210",
+            com.example.util.PhoneContactsLoader.extractDigitsFromJid("919876543210@s.whatsapp.net")
+        )
+        assertEquals(
+            "919876543210",
+            com.example.util.PhoneContactsLoader.extractDigitsFromJid("Message +91 98765 43210")
+        )
+        assertEquals("", com.example.util.PhoneContactsLoader.extractDigitsFromJid("123"))
+
+        // Contact 1 has a synced WA JID for 9876543210, so landline 02025551234 should NOT match
+        assertTrue(
+            com.example.util.PhoneContactsLoader.isWhatsAppNumberMatch(
+                rawPhone = "9876543210",
+                contactId = 1L,
+                waPhoneKeysForContact = setOf("9876543210"),
+                allWaPhoneKeys = setOf("9876543210"),
+                waContactIds = setOf(1L, 2L)
+            )
+        )
+        assertFalse(
+            com.example.util.PhoneContactsLoader.isWhatsAppNumberMatch(
+                rawPhone = "02025551234",
+                contactId = 1L,
+                waPhoneKeysForContact = setOf("9876543210"),
+                allWaPhoneKeys = setOf("9876543210"),
+                waContactIds = setOf(1L, 2L)
+            )
+        )
+        // Contact 2 has a WA profile row with no JID digits, so fall back to contactId
+        assertTrue(
+            com.example.util.PhoneContactsLoader.isWhatsAppNumberMatch(
+                rawPhone = "+91 98223 34455",
+                contactId = 2L,
+                waPhoneKeysForContact = emptySet(),
+                allWaPhoneKeys = setOf("9876543210"),
+                waContactIds = setOf(1L, 2L)
+            )
+        )
+        assertFalse(
+            com.example.util.PhoneContactsLoader.isWhatsAppNumberMatch(
+                rawPhone = "9765432109",
+                contactId = 3L,
+                waPhoneKeysForContact = emptySet(),
+                allWaPhoneKeys = setOf("9876543210"),
+                waContactIds = setOf(1L, 2L)
+            )
+        )
+    }
+
     private fun buildMinimalXlsx(): ByteArray {
         val sharedStrings = """
             <?xml version="1.0" encoding="UTF-8" standalone="yes"?>

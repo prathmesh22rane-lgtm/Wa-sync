@@ -227,22 +227,30 @@ fun PhoneContactsPickerSheet(
     var isLoading by remember { mutableStateOf(true) }
     var contacts by remember { mutableStateOf<List<DeviceContactItem>>(emptyList()) }
     var search by remember { mutableStateOf("") }
+    var whatsappOnly by remember { mutableStateOf(false) }
     var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedGroupId by remember(defaultGroupId) { mutableStateOf(defaultGroupId) }
     var newGroupName by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        contacts = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             PhoneContactsLoader.loadDeviceContacts(context)
         }
+        contacts = loaded
+        whatsappOnly = loaded.any { it.isOnWhatsApp }
         isLoading = false
     }
 
-    val filtered = remember(contacts, search) {
+    val waCount = remember(contacts) { contacts.count { it.isOnWhatsApp } }
+
+    val filtered = remember(contacts, search, whatsappOnly) {
         val q = search.trim().lowercase()
-        if (q.isEmpty()) contacts
-        else contacts.filter {
-            it.name.lowercase().contains(q) || it.phone.lowercase().contains(q)
+        contacts.filter { item ->
+            val matchesWa = !whatsappOnly || item.isOnWhatsApp
+            val matchesQuery = q.isEmpty() ||
+                item.name.lowercase().contains(q) ||
+                item.phone.lowercase().contains(q)
+            matchesWa && matchesQuery
         }
     }
 
@@ -269,13 +277,42 @@ fun PhoneContactsPickerSheet(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = "Select saved contacts (e.g. group members) to add safely.",
+                        text = "Filter to WhatsApp-only numbers before importing (0% ban risk).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cd_close))
+                }
+            }
+
+            if (!isLoading && contacts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = whatsappOnly,
+                        onClick = { whatsappOnly = true },
+                        enabled = waCount > 0,
+                        label = { Text("WhatsApp Only ($waCount)") },
+                        modifier = Modifier.testTag("filter_wa_only_chip")
+                    )
+                    FilterChip(
+                        selected = !whatsappOnly,
+                        onClick = { whatsappOnly = false },
+                        label = { Text("All (${contacts.size})") },
+                        modifier = Modifier.testTag("filter_all_contacts_chip")
+                    )
+                }
+                if (waCount == 0) {
+                    Text(
+                        text = "WhatsApp sync profiles not found on this phone — showing all saved contacts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -295,7 +332,7 @@ fun PhoneContactsPickerSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${selectedKeys.size} selected of ${contacts.size}",
+                    text = "${selectedKeys.size} selected of ${filtered.size}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -328,7 +365,8 @@ fun PhoneContactsPickerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "No matching contacts found on this phone.",
+                        text = if (whatsappOnly) "No matching WhatsApp contacts found."
+                        else "No matching contacts found on this phone.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -377,6 +415,19 @@ fun PhoneContactsPickerSheet(
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                                if (item.isOnWhatsApp) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "WA",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
