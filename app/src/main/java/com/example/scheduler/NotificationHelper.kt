@@ -87,4 +87,47 @@ object NotificationHelper {
             NotificationManagerCompat.from(context).notify(campaignId.toInt(), notification)
         }
     }
+
+    private const val NEXT_RECIPIENT_NOTIFICATION_ID = 900_001
+
+    fun showNextRecipientNotification(
+        context: Context,
+        contactName: String,
+        remainingCount: Int
+    ) {
+        ensureChannel(context)
+        if (!hasNotificationPermission(context)) return
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            NEXT_RECIPIENT_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = "$contactName is ready to send ($remainingCount left in queue). Tap to open WhatsApp."
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Next WhatsApp Ready")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .addAction(android.R.drawable.ic_menu_send, "Open Next", pendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NEXT_RECIPIENT_NOTIFICATION_ID, notification)
+        }
+    }
+
+    fun cancelNextRecipientNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NEXT_RECIPIENT_NOTIFICATION_ID)
+        }
+    }
 }

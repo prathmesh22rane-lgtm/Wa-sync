@@ -128,15 +128,40 @@ fun WaveSendApp(
     var showPhoneContactsPicker by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    // Automatically advance queue when returning from WhatsApp after tapping Send
+    // Automatically advance queue when returning from WhatsApp and avoid background BAL drops
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onAppResumed()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setForeground(true)
+                    viewModel.onAppResumed()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.setForeground(false)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Keep screen awake during active queue so Android does not block next auto-open
+    val keepScreenOn = state.preferences.keepScreenAwake && state.queue.phase in listOf(
+        com.example.ui.state.QueuePhase.READY_TO_SEND,
+        com.example.ui.state.QueuePhase.COUNTDOWN,
+        com.example.ui.state.QueuePhase.COOLDOWN
+    )
+    DisposableEffect(context, keepScreenOn) {
+        val window = (context as? android.app.Activity)?.window
+        if (keepScreenOn) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     // Handle notification tap for due scheduled campaign

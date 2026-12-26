@@ -19,6 +19,7 @@ import com.example.data.TargetApp
 import com.example.data.WaveSendDatabase
 import com.example.data.WaveSendRepository
 import com.example.scheduler.CampaignScheduler
+import com.example.scheduler.NotificationHelper
 import com.example.util.AntiSpamPolicy
 import com.example.util.CsvContactParser
 import com.example.util.LaunchOutcome
@@ -63,6 +64,20 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
     val autoOpenTrigger: SharedFlow<Long> = _autoOpenTrigger.asSharedFlow()
 
     private var countdownJob: Job? = null
+    private var isAppInForeground = true
+    private var pendingAutoOpenId: Long? = null
+
+    fun setForeground(inForeground: Boolean) {
+        isAppInForeground = inForeground
+        if (inForeground) {
+            val pending = pendingAutoOpenId
+            if (pending != null) {
+                pendingAutoOpenId = null
+                NotificationHelper.cancelNextRecipientNotification(getApplication())
+                _autoOpenTrigger.tryEmit(pending)
+            }
+        }
+    }
 
     private val dataFlow = combine(
         repository.contacts,
@@ -104,7 +119,7 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = WaveSendUiState()
     )
 
@@ -154,7 +169,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         batchCooldownMinutes: Int = preferencesStore.preferences.value.batchCooldownMinutes,
         safeHoursEnabled: Boolean = preferencesStore.preferences.value.safeHoursEnabled,
         safeHourStart: Int = preferencesStore.preferences.value.safeHourStart,
-        safeHourEnd: Int = preferencesStore.preferences.value.safeHourEnd
+        safeHourEnd: Int = preferencesStore.preferences.value.safeHourEnd,
+        keepScreenAwake: Boolean = preferencesStore.preferences.value.keepScreenAwake
     ) {
         preferencesStore.update {
             it.copy(
@@ -169,7 +185,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 batchCooldownMinutes = batchCooldownMinutes,
                 safeHoursEnabled = safeHoursEnabled,
                 safeHourStart = safeHourStart,
-                safeHourEnd = safeHourEnd
+                safeHourEnd = safeHourEnd,
+                keepScreenAwake = keepScreenAwake
             )
         }
     }
@@ -636,6 +653,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
         }
 
         stopCountdown()
+        pendingAutoOpenId = null
+        NotificationHelper.cancelNextRecipientNotification(getApplication())
         val rendered = WhatsAppLauncher.renderTemplate(
             messageBody,
             contact,
@@ -731,12 +750,24 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     fun markActiveAndAdvance(status: ContactStatus) {
         val active = uiState.value.activeContact ?: return
+        val snapBefore = queueSnapshot.value
         stopCountdown()
+        pendingAutoOpenId = null
+        NotificationHelper.cancelNextRecipientNotification(getApplication())
         viewModelScope.launch {
             repository.updateContactStatus(active.id, status)
         }
-        if (status == ContactStatus.SENT && !queueSnapshot.value.awaitingReturnFromWhatsApp) {
-            // Only bump daily counter if not already counted during openActiveContact
+        val wasAutoMarkedOrOpened = status in listOf(ContactStatus.SKIPPED, ContactStatus.FAILED) && (
+            snapBefore.awaitingReturnFromWhatsApp ||
+                active.contactStatus == ContactStatus.OPENED ||
+                active.contactStatus == ContactStatus.SENT
+            )
+        val wasAlreadySent = status in listOf(ContactStatus.SKIPPED, ContactStatus.FAILED) &&
+            active.contactStatus == ContactStatus.SENT
+        if (wasAutoMarkedOrOpened) {
+            preferencesStore.update {
+                it.copy(todaySentCount = (it.todaySentCount - 1).coerceAtLeast(0))
+            }
         }
         queueSnapshot.update {
             when (status) {
@@ -746,13 +777,17 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                     awaitingReturnFromWhatsApp = false
                 )
                 ContactStatus.SKIPPED -> it.copy(
+                    sessionSentCount = if (wasAlreadySent) (it.sessionSentCount - 1).coerceAtLeast(0) else it.sessionSentCount,
                     sessionSkippedCount = it.sessionSkippedCount + 1,
-                    processedCount = it.processedCount + 1,
+                    sessionDispatchedSinceBreak = if (wasAutoMarkedOrOpened) (it.sessionDispatchedSinceBreak - 1).coerceAtLeast(0) else it.sessionDispatchedSinceBreak,
+                    processedCount = if (wasAlreadySent) it.processedCount else it.processedCount + 1,
                     awaitingReturnFromWhatsApp = false
                 )
                 ContactStatus.FAILED -> it.copy(
+                    sessionSentCount = if (wasAlreadySent) (it.sessionSentCount - 1).coerceAtLeast(0) else it.sessionSentCount,
                     sessionFailedCount = it.sessionFailedCount + 1,
-                    processedCount = it.processedCount + 1,
+                    sessionDispatchedSinceBreak = if (wasAutoMarkedOrOpened) (it.sessionDispatchedSinceBreak - 1).coerceAtLeast(0) else it.sessionDispatchedSinceBreak,
+                    processedCount = if (wasAlreadySent) it.processedCount else it.processedCount + 1,
                     awaitingReturnFromWhatsApp = false
                 )
                 ContactStatus.OPTED_OUT -> it.copy(
@@ -766,11 +801,16 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
-        advanceToNextInQueue(fromSkip = status == ContactStatus.SKIPPED)
+        advanceToNextInQueue(
+            fromSkip = status == ContactStatus.SKIPPED,
+            autoOpenNext = status == ContactStatus.SKIPPED || status == ContactStatus.FAILED
+        )
     }
 
     fun skipCooldownAndContinue() {
         stopCountdown()
+        pendingAutoOpenId = null
+        NotificationHelper.cancelNextRecipientNotification(getApplication())
         val nextId = findNextPendingId(afterId = queueSnapshot.value.activeContactId)
         if (nextId == null) {
             completeQueueSession()
@@ -789,6 +829,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     fun pauseQueue() {
         stopCountdown()
+        pendingAutoOpenId = null
+        NotificationHelper.cancelNextRecipientNotification(getApplication())
         queueSnapshot.update { it.copy(phase = QueuePhase.PAUSED, awaitingReturnFromWhatsApp = false) }
     }
 
@@ -808,6 +850,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     fun stopQueue() {
         stopCountdown()
+        pendingAutoOpenId = null
+        NotificationHelper.cancelNextRecipientNotification(getApplication())
         val snap = queueSnapshot.value
         if (snap.sessionStartedAt > 0L && (snap.sessionSentCount + snap.sessionOpenedCount + snap.sessionSkippedCount + snap.sessionFailedCount) > 0) {
             persistSessionLog(snap)
@@ -890,13 +934,25 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 if (preferencesStore.preferences.value.autoAdvanceEnabled) {
-                    _autoOpenTrigger.tryEmit(nextId)
+                    if (isAppInForeground) {
+                        _autoOpenTrigger.tryEmit(nextId)
+                    } else {
+                        pendingAutoOpenId = nextId
+                        val state = uiState.value
+                        val nextContact = state.contacts.firstOrNull { it.id == nextId }
+                        val remaining = state.scopedContacts.count { it.contactStatus == ContactStatus.PENDING }
+                        NotificationHelper.showNextRecipientNotification(
+                            context = getApplication(),
+                            contactName = nextContact?.name ?: "Next contact",
+                            remainingCount = remaining.coerceAtLeast(1)
+                        )
+                    }
                 }
             }
         }
     }
 
-    private fun advanceToNextInQueue(fromSkip: Boolean) {
+    private fun advanceToNextInQueue(fromSkip: Boolean, autoOpenNext: Boolean = false) {
         val currentId = queueSnapshot.value.activeContactId
         val nextId = findNextPendingId(afterId = currentId)
         if (nextId == null) {
@@ -912,7 +968,22 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (fromSkip) {
-            emitMessage("Skipped contact. Ready for next recipient.")
+            emitMessage("Skipped contact. Opening next recipient...")
+        }
+        if (autoOpenNext) {
+            if (isAppInForeground) {
+                _autoOpenTrigger.tryEmit(nextId)
+            } else {
+                pendingAutoOpenId = nextId
+                val state = uiState.value
+                val nextContact = state.contacts.firstOrNull { it.id == nextId }
+                val remaining = state.scopedContacts.count { it.contactStatus == ContactStatus.PENDING }
+                NotificationHelper.showNextRecipientNotification(
+                    context = getApplication(),
+                    contactName = nextContact?.name ?: "Next contact",
+                    remainingCount = remaining.coerceAtLeast(1)
+                )
+            }
         }
     }
 
@@ -937,6 +1008,8 @@ class WaveSendViewModel(application: Application) : AndroidViewModel(application
 
     private fun completeQueueSession() {
         stopCountdown()
+        pendingAutoOpenId = null
+        NotificationHelper.cancelNextRecipientNotification(getApplication())
         val snap = queueSnapshot.value
         if (snap.sessionStartedAt > 0L) {
             persistSessionLog(snap)

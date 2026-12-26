@@ -566,7 +566,8 @@ fun SettingsSheet(
         batchCooldownMinutes: Int,
         safeHoursEnabled: Boolean,
         safeHourStart: Int,
-        safeHourEnd: Int
+        safeHourEnd: Int,
+        keepScreenAwake: Boolean
     ) -> Unit,
     onResetAllStatuses: () -> Unit,
     onDeleteAllContacts: () -> Unit,
@@ -580,6 +581,7 @@ fun SettingsSheet(
     var targetApp by remember(preferences) { mutableStateOf(preferences.targetApp) }
     var autoAdvance by remember(preferences) { mutableStateOf(preferences.autoAdvanceEnabled) }
     var autoMarkReturn by remember(preferences) { mutableStateOf(preferences.autoMarkSentOnReturn) }
+    var keepScreenAwake by remember(preferences) { mutableStateOf(preferences.keepScreenAwake) }
     var dailyLimit by remember(preferences) { mutableStateOf(preferences.dailySendLimit.toFloat()) }
     var batchSize by remember(preferences) { mutableStateOf(preferences.batchSizeBeforeCooldown.toFloat()) }
     var cooldownMins by remember(preferences) { mutableStateOf(preferences.batchCooldownMinutes.toFloat()) }
@@ -808,6 +810,29 @@ fun SettingsSheet(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Keep screen awake during Queue",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = "Prevents phone sleep while pacing so Android can auto-open the next WhatsApp chat smoothly.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = keepScreenAwake,
+                    onCheckedChange = { keepScreenAwake = it }
+                )
+            }
+
             OutlinedTextField(
                 value = countryCode,
                 onValueChange = { countryCode = it.filter { ch -> ch.isDigit() || ch == '+' }.take(5) },
@@ -879,7 +904,8 @@ fun SettingsSheet(
                         cooldownMins.toInt(),
                         safeHoursEnabled,
                         safeHourRange.start.toInt(),
-                        safeHourRange.endInclusive.toInt()
+                        safeHourRange.endInclusive.toInt(),
+                        keepScreenAwake
                     )
                     onDismiss()
                 },

@@ -790,7 +790,7 @@ private fun ActiveRecipientCard(
                 ) {
                     Icon(Icons.Outlined.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.action_skip))
+                    Text("No WA / Next", maxLines = 1)
                 }
                 IconButton(
                     onClick = onMarkFailed,

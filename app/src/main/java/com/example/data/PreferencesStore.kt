@@ -19,6 +19,7 @@ data class AppPreferences(
     val safeHoursEnabled: Boolean = true,
     val safeHourStart: Int = 9,
     val safeHourEnd: Int = 20,
+    val keepScreenAwake: Boolean = true,
     val todayDateKey: String = AntiSpamPolicy.todayKey(),
     val todaySentCount: Int = 0,
     val selectedTemplateId: Long? = null,
@@ -54,6 +55,7 @@ class PreferencesStore(context: Context) {
             safeHoursEnabled = prefs.getBoolean(KEY_SAFE_HOURS_ENABLED, true),
             safeHourStart = prefs.getInt(KEY_SAFE_HOUR_START, 9).coerceIn(0, 23),
             safeHourEnd = prefs.getInt(KEY_SAFE_HOUR_END, 20).coerceIn(0, 23),
+            keepScreenAwake = prefs.getBoolean(KEY_KEEP_SCREEN_AWAKE, true),
             todayDateKey = currentDay,
             todaySentCount = storedSent,
             selectedTemplateId = templateId,
@@ -95,6 +97,7 @@ class PreferencesStore(context: Context) {
             .putBoolean(KEY_SAFE_HOURS_ENABLED, updated.safeHoursEnabled)
             .putInt(KEY_SAFE_HOUR_START, updated.safeHourStart)
             .putInt(KEY_SAFE_HOUR_END, updated.safeHourEnd)
+            .putBoolean(KEY_KEEP_SCREEN_AWAKE, updated.keepScreenAwake)
             .putString(KEY_TODAY_DATE, updated.todayDateKey)
             .putInt(KEY_TODAY_SENT, updated.todaySentCount)
             .putLong(KEY_TEMPLATE_ID, updated.selectedTemplateId ?: -1L)
@@ -120,6 +123,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_SAFE_HOURS_ENABLED = "safe_hours_enabled"
         private const val KEY_SAFE_HOUR_START = "safe_hour_start"
         private const val KEY_SAFE_HOUR_END = "safe_hour_end"
+        private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
         private const val KEY_TODAY_DATE = "today_date_key"
         private const val KEY_TODAY_SENT = "today_sent_count"
         private const val KEY_TEMPLATE_ID = "selected_template_id"
